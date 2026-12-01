@@ -946,3 +946,47 @@ class ReciboAplicacion(Base):
     monto = Column(Numeric(15, 2), nullable=False)
 
     recibo = relationship("Recibo", back_populates="aplicaciones")
+
+
+# ==================== NOTAS DE CRÉDITO (módulo recibos) ====================
+class NotaCredito(Base):
+    """Nota de crédito interna o preimpresa sobre renglones de una venta (devolución o ajuste). La electrónica
+    de SIFEN es aparte (documentos_fiscales)."""
+    __tablename__ = "notas_credito"
+    __table_args__ = (Index("uq_notas_credito_numero", "empresa_id", "numero", unique=True),)
+
+    id = Column(Integer, primary_key=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False, index=True)
+    numero = Column(String(20), nullable=False)                 # 001-001-0000001 (talonario) o NC-0000001
+    timbrado = Column(String(20), nullable=True)
+    venta_id = Column(Integer, ForeignKey("ventas.id"), nullable=False, index=True)
+    cliente_id = Column(Integer, ForeignKey("clientes.id"), nullable=False, index=True)
+    fecha = Column(DateTime(timezone=True), default=now_paraguay, index=True)
+    motivo = Column(String(200), nullable=False)
+    total = Column(Numeric(15, 2), nullable=False)
+    iva_10 = Column(Numeric(15, 2), nullable=False, default=0)
+    iva_5 = Column(Numeric(15, 2), nullable=False, default=0)
+    descontado_credito = Column(Numeric(15, 2), nullable=False, default=0)  # lo que bajó la deuda de la venta
+    reintegro = Column(Numeric(15, 2), nullable=False, default=0)           # lo que se le devuelve al cliente
+    usuario_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+
+    items = relationship("NotaCreditoItem", back_populates="nota", cascade="all, delete-orphan",
+                         order_by="NotaCreditoItem.id")
+
+
+class NotaCreditoItem(Base):
+    __tablename__ = "nota_credito_items"
+
+    id = Column(Integer, primary_key=True)
+    nota_id = Column(Integer, ForeignKey("notas_credito.id", ondelete="CASCADE"), nullable=False, index=True)
+    venta_item_id = Column(Integer, ForeignKey("venta_items.id"), nullable=False, index=True)
+    producto_id = Column(Integer, ForeignKey("productos.id"), nullable=True)
+    descripcion = Column(String(255), nullable=False)
+    cantidad = Column(Integer, nullable=False)
+    precio_unitario = Column(Numeric(15, 2), nullable=False)
+    tasa_iva = Column(SmallInteger, nullable=False, default=10)
+    total = Column(Numeric(15, 2), nullable=False)
+    reingresa = Column(Boolean, nullable=False, default=True)  # la mercadería vuelve al stock
+    seriales = Column(JSON, nullable=True)
+
+    nota = relationship("NotaCredito", back_populates="items")

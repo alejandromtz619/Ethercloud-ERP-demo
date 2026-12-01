@@ -24,6 +24,7 @@ const Compras = lazy(() => import('./pages/Compras'));
 const Seriales = lazy(() => import('./pages/Seriales'));
 const Importar = lazy(() => import('./pages/Importar'));
 const Recibos = lazy(() => import('./pages/Recibos'));
+const NotasCredito = lazy(() => import('./pages/NotasCredito'));
 const Clientes = lazy(() => import('./pages/Clientes'));
 const Funcionarios = lazy(() => import('./pages/Funcionarios'));
 const Stock = lazy(() => import('./pages/Stock'));
@@ -215,6 +216,17 @@ const AppRoutes = () => {
           <ProtectedRoute permission="compras.ver" modulo="compras">
             <Layout>
               <Compras />
+            </Layout>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/notas-credito"
+        element={
+          <ProtectedRoute permission={['notas_credito.ver', 'notas_credito.crear']} modulo="recibos">
+            <Layout>
+              <NotasCredito />
             </Layout>
           </ProtectedRoute>
         }

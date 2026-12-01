@@ -60,6 +60,7 @@ import compras
 import seriales
 import importar
 import recibos
+import notas_credito
 from fiscal import catalogos as catalogos_fiscales
 from fiscal.constructor import ruc_con_dv
 from fiscal.puerto import DocumentoInvalido
@@ -215,7 +216,7 @@ RUTAS_DE_MODULO_OPCIONAL = {
     "compras": ("/compras",),
     "seriales": ("/seriales",),
     "importar": ("/importar",),
-    "recibos": ("/recibos", "/cobranzas"),
+    "recibos": ("/recibos", "/cobranzas", "/notas-credito", "/ventas/{venta_id}/devolvible"),
 }
 
 def seriales_activo() -> bool:
@@ -3610,6 +3611,7 @@ async def listar_ventas(
     monto_min: Optional[float] = None,
     monto_max: Optional[float] = None,
     limit: Optional[int] = 100,
+    q: Optional[str] = Query(None, max_length=100),
     db: AsyncSession = Depends(get_db)
 ):
     query = (
@@ -3638,6 +3640,13 @@ async def listar_ventas(
         query = query.where(Venta.total >= monto_min)
     if monto_max:
         query = query.where(Venta.total <= monto_max)
+    if q and q.strip():
+        # N.º de nota, N.º de factura o cliente (la nota de crédito busca la venta así)
+        t = q.strip()
+        filtro = Cliente.nombre.ilike(f"%{t}%") | Venta.numero_factura.ilike(f"%{t}%")
+        if t.isdigit():
+            filtro = filtro | (Venta.numero_nota == int(t)) | (Venta.id == int(t))
+        query = query.where(filtro)
     
     if limit and limit > 0:
         query = query.limit(limit)
@@ -3716,6 +3725,9 @@ async def anular_venta(venta_id: int, request: Request, db: AsyncSession = Depen
         
         if venta.estado == EstadoVenta.ANULADA:
             raise HTTPException(status_code=400, detail="La venta ya está anulada")
+        if await notas_credito.tiene_notas(db, venta_id):
+            # lo devuelto con la NC ya volvió al stock y a la cuenta: anular la venta lo devolvería otra vez
+            raise HTTPException(status_code=409, detail="La venta tiene notas de crédito: para lo que falta, emití otra nota de crédito")
 
         # Factura electrónica: si está camino a SIFEN todavía no se puede cancelar ni hacerle nota de crédito
         factura_fe = await _factura_electronica_de(db, venta_id)
@@ -8747,6 +8759,8 @@ if "recibos" in MODULOS_ACTIVOS:
         ("recibos.ver", "Ver cuentas por cobrar y recibos"),
         ("recibos.crear", "Cobrar: emitir recibos de dinero"),
         ("recibos.anular", "Anular recibos (las facturas vuelven a quedar pendientes)"),
+        ("notas_credito.ver", "Ver notas de crédito"),
+        ("notas_credito.crear", "Emitir notas de crédito (devoluciones y ajustes sobre una venta)"),
     ]
 if "importar" in MODULOS_ACTIVOS:
     PERMISOS_REQUERIDOS += [
@@ -8999,6 +9013,9 @@ api_router.include_router(seriales.crear_router(get_current_usuario, today_parag
 api_router.include_router(importar.crear_router(get_current_usuario, registrar_entrada_stock, _consume_entrada_fifo,
                                                 nuevo_ean_interno, today_paraguay))
 api_router.include_router(recibos.crear_router(get_current_usuario, today_paraguay, numero_a_letras))
+api_router.include_router(notas_credito.crear_router(get_current_usuario, today_paraguay, numero_a_letras,
+                                                     _restore_entrada_fifo, _recalculate_precio_costo_fifo,
+                                                     seriales_activo, _documento_cliente))
 app.include_router(public_router)
 app.include_router(api_router)
 # API de integración para el CRM y el bot (integracion.py): autenticación y permisos propios

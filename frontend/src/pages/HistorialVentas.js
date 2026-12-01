@@ -43,8 +43,9 @@ import {
 } from '../components/ui/dialog';
 import { 
   History, Search, Filter, Printer, FileText, Receipt, Eye, 
-  Loader2, Calendar, DollarSign, User, XCircle, Edit, FileSpreadsheet, Check, ChevronsUpDown, X
+  Loader2, Calendar, DollarSign, User, XCircle, Edit, FileSpreadsheet, Check, ChevronsUpDown, X, FileMinus
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import PrintModal from '../components/PrintModal';
 import { EstadoFE } from '../components/FacturaElectronica';
@@ -68,10 +69,11 @@ const formatFechaISO = (iso) => {
 };
 
 const HistorialVentas = () => {
-  const { api, empresa, API_URL, token, userPermisos } = useApp();
+  const { api, empresa, API_URL, token, userPermisos, hasPermission } = useApp();
   const [ventas, setVentas] = useState([]);
   // Factura electrónica de cada venta de la lista (sólo con el módulo fe)
   const modulos = useModulos();
+  const navigate = useNavigate();
   const [facturasFE, setFacturasFE] = useState({});
   const [versionFE, setVersionFE] = useState(0);
   // Cliente elegido en el filtro (se busca en el servidor, ya no se descarga la lista)
@@ -647,6 +649,12 @@ setTimeout(fetchVentas, 100);
                           >
                             <Printer className="h-4 w-4" />
                           </Button>
+                          {venta.estado === 'CONFIRMADA' && modulos?.recibos === true && hasPermission('notas_credito.crear') && (
+                            <Button variant="ghost" size="icon" title="Nota de crédito" onClick={() => navigate(`/notas-credito?venta=${venta.id}`)}
+                                    data-testid={`nc-desde-${venta.id}`}>
+                              <FileMinus className="h-4 w-4" />
+                            </Button>
+                          )}
                           {venta.estado !== 'ANULADA' && userPermisos.includes('ventas.anular') && (
                             <Button 
                               variant="ghost" 

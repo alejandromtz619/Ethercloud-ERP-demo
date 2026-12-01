@@ -143,7 +143,9 @@ Traefik da prioridad a la regla más específica: `/api` va al backend aunque el
    primer arranque; a los demás roles se les asignan acá (por ejemplo, `compras.ver` y `compras.crear` a quien
    recibe la mercadería, `seriales.ver` a quien atiende garantías). La venta no necesita un permiso aparte para
    elegir seriales: alcanza con `ventas.crear`. Cobranzas: `recibos.ver` y `recibos.crear` a quien cobra,
-   `recibos.anular` sólo a quien puede deshacer un cobro.
+   `recibos.anular` sólo a quien puede deshacer un cobro. Notas de crédito: `notas_credito.ver` y
+   `notas_credito.crear`. Con timbrado, las NC se numeran con su talonario (Configuración › Numeración: cargar
+   el último N.º de NC usado); sin timbrado, con un número interno.
 7. *Importar Excel* (módulo `importar`, permiso `importar.usar`): cargar en este orden **productos** (con su
    stock: "Reemplazar por el del Excel"), **clientes** y **saldos de clientes** (lo que deben hoy, una fila por
    factura). Cada importación lee la planilla tal como está, propone las columnas y corre primero un
