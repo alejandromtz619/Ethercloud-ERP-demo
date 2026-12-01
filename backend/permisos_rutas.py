@@ -35,6 +35,9 @@ PERMISOS_POR_RUTA = {
     ('POST', '/recibos'): ('recibos.crear',),
     ('GET', '/recibos/{recibo_id}'): ('recibos.ver', 'recibos.crear'),
     ('POST', '/recibos/{recibo_id}/anular'): ('recibos.anular',),
+    # Libro de ventas (libro_ventas.py)
+    ('GET', '/libro-ventas'): ('libro_ventas.ver', 'reportes.ver'),
+    ('GET', '/libro-ventas/excel'): ('libro_ventas.ver', 'reportes.ver'),
     # Notas de crédito (módulo recibos, notas_credito.py)
     ('GET', '/notas-credito'): ('notas_credito.ver', 'notas_credito.crear'),
     ('POST', '/notas-credito'): ('notas_credito.crear',),

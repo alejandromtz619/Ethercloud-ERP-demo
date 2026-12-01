@@ -61,6 +61,7 @@ import seriales
 import importar
 import recibos
 import notas_credito
+import libro_ventas
 from fiscal import catalogos as catalogos_fiscales
 from fiscal.constructor import ruc_con_dv
 from fiscal.puerto import DocumentoInvalido
@@ -8747,6 +8748,7 @@ PERMISOS_REQUERIDOS = [
     ("presupuestos.editar", "Editar presupuestos"),
     ("presupuestos.eliminar", "Eliminar presupuestos"),
     ("sistema.integraciones", "Configurar integraciones y claves de APIs (SIFEN SIS, canales)"),
+    ("libro_ventas.ver", "Ver y exportar el libro de ventas"),
 ]
 # Permisos de los módulos de comercio: sólo en instancias con el módulo.
 if "compras" in MODULOS_ACTIVOS:
@@ -9016,6 +9018,7 @@ api_router.include_router(recibos.crear_router(get_current_usuario, today_paragu
 api_router.include_router(notas_credito.crear_router(get_current_usuario, today_paraguay, numero_a_letras,
                                                      _restore_entrada_fifo, _recalculate_precio_costo_fifo,
                                                      seriales_activo, _documento_cliente))
+api_router.include_router(libro_ventas.crear_router(_documento_cliente))
 app.include_router(public_router)
 app.include_router(api_router)
 # API de integración para el CRM y el bot (integracion.py): autenticación y permisos propios
