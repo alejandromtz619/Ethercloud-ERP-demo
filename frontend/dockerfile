@@ -1,4 +1,4 @@
-# Frontend Dockerfile - React + Node.js
+# Frontend Dockerfile - React (craco) compilado y servido como estático
 FROM node:20.18.0 AS builder
 
 WORKDIR /app
@@ -11,42 +11,37 @@ ENV REACT_APP_BACKEND_URL=$REACT_APP_BACKEND_URL
 # Obsoleta: la ciudad de la factura se carga en Sistema › Configuración. Sólo respaldo de instancias viejas.
 ARG REACT_APP_CIUDAD_FACTURA=
 ENV REACT_APP_CIUDAD_FACTURA=$REACT_APP_CIUDAD_FACTURA
+# Sin mapas de fuentes en producción (no se publica el código fuente y el build pesa la mitad).
+# El build de CRA necesita memoria: con menos de 2 GB libres en el servidor, bajar este valor.
+ENV GENERATE_SOURCEMAP=false \
+    NODE_OPTIONS=--max-old-space-size=3072
 
-# Copiar package.json
-COPY package.json ./
+# Dependencias con las versiones exactas del lockfile (--legacy-peer-deps: react-scripts@5 + ajv)
+COPY package.json package-lock.json ./
+RUN npm ci --legacy-peer-deps --no-audit --no-fund
 
-# Instalar dependencias (--legacy-peer-deps resuelve conflictos de react-scripts@5 + ajv)
-RUN npm install --legacy-peer-deps
-
-# Copiar código
+# Copiar código (ver .dockerignore)
 COPY . .
 
-# Build (REACT_APP_BACKEND_URL se embebe en el bundle estático)
+# Build (REACT_APP_* se embeben en el bundle estático)
 RUN npm run build
 
-# Stage 2: Servidor de producción
+# Stage 2: servidor de producción (sólo el build y serve; serve.json pone la caché:
+# static/ un año, index.html sin caché para que un deploy nuevo se vea al recargar)
 FROM node:20.18.0-alpine
 
 WORKDIR /app
 
-# Instalar serve
-RUN npm install -g serve
+RUN npm install -g serve@14.2.4 && \
+    addgroup -g 1001 -S nodejs && adduser -S web -u 1001
 
-# Crear usuario no-root
-RUN addgroup -g 1001 -S nodejs
-RUN adduser -S nextjs -u 1001
+COPY --from=builder --chown=web:nodejs /app/build ./build
 
-# Copiar build desde builder
-COPY --from=builder --chown=nextjs:nodejs /app/build ./build
+USER web
 
-USER nextjs
-
-# Exponer puerto
 EXPOSE 3000
 
-# Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
     CMD wget --quiet --tries=1 --spider http://localhost:3000/ || exit 1
 
-# Comando de inicio
 CMD ["serve", "-s", "build", "-l", "3000"]

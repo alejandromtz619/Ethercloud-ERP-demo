@@ -47,7 +47,8 @@ cliente (datos de la empresa, RUC, claves de APIs, conexiones) se carga desde la
 | `JWT_SECRET` | **Obligatorio** con PostgreSQL (el backend no arranca sin él). `openssl rand -hex 32` |
 | `CLAVE_CIFRADO` | 32+ caracteres al azar, uno por instancia. Cifra las API keys que se guardan desde la pantalla. Si cambia, hay que volver a cargarlas |
 | `CODIGO_ALTA` | 12+ caracteres al azar. Lo pide el alta de la instancia (ver abajo); después del alta se puede quitar |
-| `MODULOS` | Módulos contratados: `fe` (facturación electrónica), `crm`… separados por coma |
+| `MODULOS` | Módulos contratados, separados por coma: `fe` (facturación electrónica), `crm`, y los de comercio `compras`, `seriales`, `recibos`, `remisiones`, `importar`, `turismo` (ventas sin IVA a turistas) |
+| `MODULOS_OCULTOS` | Módulos de la base que el cliente no usa: `laboratorio`, `delivery`, `funcionarios`, `flota`. Salen del menú y sus rutas dan 404. Sin la variable, todo visible |
 | `WEB_CONCURRENCY` | Procesos de la API (2 por defecto) |
 | `PERMITIR_ENDPOINTS_DESARROLLO=true` | Sólo desarrollo: habilita `POST /api/seed` y `POST /api/reset-database` (en producción, 404) |
 
@@ -89,6 +90,11 @@ Un solo dominio por cliente (por ejemplo `erp.cliente.com`), repartido por ruta 
 | `/` | frontend |
 
 Mismo dominio también es lo que permite que el CRM use la sesión del ERP.
+
+Las imágenes subidas se sirven también en `/api/uploads`, así entran por la misma regla del proxy.
+
+**Guía paso a paso (Coolify, backups, actualización, problemas frecuentes):** [`documentacion/despliegue_coolify.md`](documentacion/despliegue_coolify.md).
+Para probar una instancia completa en local: `cp .env.example .env` y `docker compose up -d --build`.
 
 ## Alta de una instancia nueva
 

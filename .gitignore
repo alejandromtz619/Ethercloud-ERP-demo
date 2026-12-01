@@ -93,3 +93,6 @@ backend/uploads/
 # Material local que no va al repo: especificación en PDF y el monitor 3D de la landing
 documentacion/Ethercloud-ERP-especificacion-tecnica.pdf
 documentacion/landing/
+
+# Plantilla de variables (sí va al repo)
+!.env.example

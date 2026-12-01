@@ -1,0 +1,11 @@
+# Proxy local de docker-compose.yml: hace lo mismo que Traefik en Coolify.
+# Un solo dominio: /api al backend SIN quitar el prefijo (el backend espera /api/...), el resto a la web.
+:80 {
+	encode gzip
+	handle /api* {
+		reverse_proxy backend:8000
+	}
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

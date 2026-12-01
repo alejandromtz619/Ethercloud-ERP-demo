@@ -1,96 +1,75 @@
-# docker-compose.yml - Ethercloud ERP - OVHcloud VPS con Coolify
-# Este archivo es para referencia local. En Coolify se configuran los servicios individuales.
-# Si prefieres desplegar con docker-compose en el VPS directamente, usa este archivo.
+# Ethercloud ERP - la misma topología que una instancia en Coolify, para probar en local o en un VPS
+# sin Coolify. En Coolify NO se usa este archivo: se crean tres recursos separados (PostgreSQL,
+# backend, frontend) y Traefik reparte el dominio. Guía: documentacion/despliegue_coolify.md
+#
+#   cp .env.example .env      # y completar los valores
+#   docker compose up -d --build
+#   abrir http://localhost:8080  ->  /alta (primera vez)
+#
+#   proxy :8080 ── /api/*  ──> backend:8000 ──> postgres:5432
+#               └─ /*      ──> frontend:3000
 
-version: "3.8"
+name: ethercloud
 
 services:
-  # ==================== PostgreSQL ====================
   postgres:
     image: postgres:16-alpine
-    container_name: ethercloud-db
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ethercloud_erp
-      POSTGRES_USER: ethercloud
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme_in_production}
+      POSTGRES_DB: ${DB_NAME:-ethercloud_erp}
+      POSTGRES_USER: ${DB_USER:-ethercloud}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Definí DB_PASSWORD en .env}
       PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: America/Asuncion
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./db-backups:/backups
-    ports:
-      - "5432:5432"
+    # Sin puerto publicado: sólo lo alcanza el backend por la red interna (como en Coolify).
+    # Para entrar con psql: docker compose exec postgres psql -U ethercloud ethercloud_erp
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ethercloud -d ethercloud_erp"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
-    networks:
-      - ethercloud-network
 
-  # ==================== Backend (FastAPI) ====================
   backend:
     build:
       context: ./backend
       dockerfile: dockerfile
-    container_name: ethercloud-backend
     restart: unless-stopped
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://ethercloud:${DB_PASSWORD:-changeme_in_production}@postgres:5432/ethercloud_erp
-      JWT_SECRET: ${JWT_SECRET:?Definí JWT_SECRET con un valor aleatorio (openssl rand -hex 32)}
+      DATABASE_URL: postgresql://${DB_USER:-ethercloud}:${DB_PASSWORD}@postgres:5432/${DB_NAME:-ethercloud_erp}
+      JWT_SECRET: ${JWT_SECRET:?Definí JWT_SECRET en .env (openssl rand -hex 32)}
+      CLAVE_CIFRADO: ${CLAVE_CIFRADO:?Definí CLAVE_CIFRADO en .env (openssl rand -hex 32)}
+      CODIGO_ALTA: ${CODIGO_ALTA:-}
+      MODULOS: ${MODULOS:-}
+      MODULOS_OCULTOS: ${MODULOS_OCULTOS:-}
       CORS_ORIGINS: ${CORS_ORIGINS:-*}
       JWT_EXPIRATION_HOURS: ${JWT_EXPIRATION_HOURS:-12}
-      LAB_MARGEN_GANANCIA: ${LAB_MARGEN_GANANCIA:-0.30}
-      # Procesos de API (~150 MB c/u)
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
-      # Módulos opcionales: fe (facturación electrónica), crm, crm_ia, crm_ads
-      MODULOS: ${MODULOS:-}
-      PORT: 8000
     volumes:
-      - backend-uploads:/app/uploads
-    ports:
-      - "8000:8000"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
-      interval: 30s
-      timeout: 10s
-      start_period: 15s
-      retries: 3
-    networks:
-      - ethercloud-network
+      - uploads:/app/uploads
 
-  # ==================== Frontend (React) ====================
   frontend:
     build:
       context: ./frontend
       dockerfile: dockerfile
-      args:
-        REACT_APP_BACKEND_URL: ${REACT_APP_BACKEND_URL:-http://localhost:8000}
-        REACT_APP_CIUDAD_FACTURA: ${REACT_APP_CIUDAD_FACTURA:-Ciudad del Este}
-    container_name: ethercloud-frontend
+    restart: unless-stopped
+
+  # Hace de Traefik: un solo dominio, /api al backend (sin quitar el prefijo) y el resto a la web.
+  proxy:
+    image: caddy:2-alpine
     restart: unless-stopped
     depends_on:
       - backend
+      - frontend
     ports:
-      - "3000:3000"
-    healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:3000/"]
-      interval: 30s
-      timeout: 10s
-      start_period: 10s
-      retries: 3
-    networks:
-      - ethercloud-network
+      - "127.0.0.1:${PUERTO:-8080}:80"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
 
 volumes:
   pgdata:
-    driver: local
-  backend-uploads:
-    driver: local
-
-networks:
-  ethercloud-network:
-    driver: bridge
+  uploads:
