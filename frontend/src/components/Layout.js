@@ -5,7 +5,7 @@ import {
   LayoutDashboard, ShoppingCart, Truck, Package, Users, Building2, 
   FlaskConical, Warehouse, Car, FileText, Settings, UserCog, LogOut,
   Menu, X, ChevronDown, Sun, Moon, Tag, Shield, History, FileBarChart, Layers, BarChart2, Receipt,
-  FileSpreadsheet, MessagesSquare, SlidersHorizontal, FileCheck2, PackageCheck, ScanLine
+  FileSpreadsheet, MessagesSquare, SlidersHorizontal, FileCheck2, PackageCheck, ScanLine, FileUp
 } from 'lucide-react';
 import Clock from './Clock';
 import { Button } from '../components/ui/button';
@@ -45,6 +45,7 @@ const allMenuItems = [
   { path: '/bi', icon: BarChart2, label: 'B.I.' },
   { path: '/usuarios', icon: Users, label: 'Usuarios' },
   { path: '/permisos', icon: Shield, label: 'Permisos' },
+  { path: '/importar', icon: FileUp, label: 'Importar Excel', modulo: 'importar' },
   { path: '/configuracion', icon: SlidersHorizontal, label: 'Configuración' },
   { path: '/sistema', icon: Settings, label: 'Sistema' },
 ];

@@ -25,6 +25,7 @@ const ROUTE_PERMISSIONS = {
   '/proveedores': 'proveedores.ver',
   '/compras': 'compras.ver',
   '/seriales': 'seriales.ver',
+  '/importar': 'importar.usar',
   '/clientes': 'clientes.ver',
   '/funcionarios': 'funcionarios.ver',
   '/stock': 'stock.ver',

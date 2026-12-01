@@ -58,6 +58,7 @@ import catalogo
 import configuracion
 import compras
 import seriales
+import importar
 from fiscal import catalogos as catalogos_fiscales
 from fiscal.constructor import ruc_con_dv
 from fiscal.puerto import DocumentoInvalido
@@ -212,6 +213,7 @@ RUTAS_DE_MODULO = {
 RUTAS_DE_MODULO_OPCIONAL = {
     "compras": ("/compras",),
     "seriales": ("/seriales",),
+    "importar": ("/importar",),
 }
 
 def seriales_activo() -> bool:
@@ -1747,6 +1749,13 @@ async def _siguiente_de_contador(db: AsyncSession, clave: str) -> int:
     await db.flush()
     return numero
 
+async def nuevo_ean_interno(db: AsyncSession, empresa_id: int) -> str:
+    """EAN-13 de circulación interna (prefijo 20) que no usa ningún producto. No hace commit."""
+    while True:
+        codigo = _ean13("20" + f"{await _siguiente_de_contador(db, 'contador.ean_interno'):010d}")
+        if not await _codigo_en_uso(db, empresa_id, codigo):
+            return codigo
+
 async def _codigo_en_uso(db: AsyncSession, empresa_id: int, codigo: str) -> bool:
     return bool(await db.scalar(select(Producto.id).where(
         or_(Producto.codigo_barra == codigo, and_(Producto.empresa_id == empresa_id, Producto.codigo_interno == codigo))).limit(1)))
@@ -1768,10 +1777,7 @@ async def generar_codigo_producto(empresa_id: int, tipo: Literal["ean13", "secto
             if not await _codigo_en_uso(db, empresa_id, codigo):
                 break
     else:
-        while True:
-            codigo = _ean13("20" + f"{await _siguiente_de_contador(db, 'contador.ean_interno'):010d}")
-            if not await _codigo_en_uso(db, empresa_id, codigo):
-                break
+        codigo = await nuevo_ean_interno(db, empresa_id)
     await db.commit()
     return {"codigo": codigo, "tipo": tipo}
 
@@ -8734,6 +8740,10 @@ if "compras" in MODULOS_ACTIVOS:
         ("compras.ver", "Ver compras (facturas de proveedores)"),
         ("compras.crear", "Registrar compras: suman stock y, a crédito, la deuda con el proveedor"),
     ]
+if "importar" in MODULOS_ACTIVOS:
+    PERMISOS_REQUERIDOS += [
+        ("importar.usar", "Importar productos, clientes y saldos desde Excel"),
+    ]
 if "seriales" in MODULOS_ACTIVOS:
     PERMISOS_REQUERIDOS += [
         ("seriales.ver", "Buscar seriales: de qué compra vino, a quién se vendió y la garantía"),
@@ -8978,6 +8988,8 @@ async def reset_database(db: AsyncSession = Depends(get_db)):
 api_router.include_router(compras.crear_router(get_current_usuario, registrar_entrada_stock, today_paraguay,
                                                seriales_activo))
 api_router.include_router(seriales.crear_router(get_current_usuario, today_paraguay))
+api_router.include_router(importar.crear_router(get_current_usuario, registrar_entrada_stock, _consume_entrada_fifo,
+                                                nuevo_ean_interno, today_paraguay))
 app.include_router(public_router)
 app.include_router(api_router)
 # API de integración para el CRM y el bot (integracion.py): autenticación y permisos propios

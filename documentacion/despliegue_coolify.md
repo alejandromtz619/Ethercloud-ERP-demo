@@ -143,7 +143,13 @@ Traefik da prioridad a la regla más específica: `/api` va al backend aunque el
    primer arranque; a los demás roles se les asignan acá (por ejemplo, `compras.ver` y `compras.crear` a quien
    recibe la mercadería, `seriales.ver` a quien atiende garantías). La venta no necesita un permiso aparte para
    elegir seriales: alcanza con `ventas.crear`.
-7. *Stock*: un almacén llamado **Tienda** (o el que corresponda). Las compras entran ahí por defecto; si hay más de
+7. *Importar Excel* (módulo `importar`, permiso `importar.usar`): cargar en este orden **productos** (con su
+   stock: "Reemplazar por el del Excel"), **clientes** y **saldos de clientes** (lo que deben hoy, una fila por
+   factura). Cada importación lee la planilla tal como está, propone las columnas y corre primero un
+   **simulacro** que no graba nada; recién después se importa (todo junto: si algo falla no queda a medias).
+   Las filas con error se corrigen en el Excel y se vuelve a subir: lo ya importado se actualiza, no se duplica.
+   Excel viejo (.xls): guardarlo antes como .xlsx.
+8. *Stock*: un almacén llamado **Tienda** (o el que corresponda). Las compras entran ahí por defecto; si hay más de
    uno, la pantalla de compra deja elegir.
 
 ## 8. Actualizar
@@ -210,6 +216,8 @@ Probar una restauración en una base de prueba **antes** de la puesta en marcha,
 - [ ] Configuración cargada (logo, marca, documentos y renglones por venta, timbrado y últimos números de nota,
       factura y cliente)
 - [ ] Permisos de compras asignados a los roles que los usan; almacén "Tienda" creado
+- [ ] Importados productos, clientes y saldos (simulacro sin errores pendientes); el total de saldos coincide
+      con el del Excel
 - [ ] Productos con serial marcados ("Controla número de serie") y, si ya tenían stock, sus seriales cargados en
       *Seriales › Seriales del stock existente* (la tarjeta "Unidades sin serial" tiene que quedar en 0: si no,
       esas unidades no se pueden vender)

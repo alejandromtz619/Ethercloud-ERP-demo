@@ -28,6 +28,12 @@ PERMISOS_POR_RUTA = {
     ('GET', '/compras/renglones'): ('compras.ver',),
     ('GET', '/compras/producto'): ('compras.crear',),
     ('GET', '/compras/{compra_id}'): ('compras.ver',),
+    # Importar desde Excel (módulo importar, importar.py)
+    ('GET', '/importar/campos'): ('importar.usar',),
+    ('POST', '/importar/leer'): ('importar.usar',),
+    ('POST', '/importar/productos'): ('importar.usar',),
+    ('POST', '/importar/clientes'): ('importar.usar',),
+    ('POST', '/importar/saldos'): ('importar.usar',),
     # Seriales (módulo seriales, seriales.py). La venta pide los disponibles de un producto para elegir.
     ('GET', '/seriales'): ('seriales.ver', 'ventas.crear'),
     ('POST', '/seriales'): ('stock.entrada', 'stock.ajustar'),

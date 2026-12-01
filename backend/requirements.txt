@@ -51,3 +51,4 @@ urllib3==2.6.3
 # Testing
 pytest==9.0.2
 requests==2.32.5
+defusedxml==0.7.1
