@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useApp } from '../context/AppContext';
 import { Button } from '../components/ui/button';
 import { resolverImagenUrl } from '../lib/imagenes';
+import { useModulos, visibleEnInstancia } from '../lib/modulos';
 import { Card, CardContent } from '../components/ui/card';
 import { LayoutDashboard, ShoppingCart, Truck, LogOut } from 'lucide-react';
 
@@ -10,6 +11,7 @@ const Home = () => {
   const { user, empresa, userPermisos, logout } = useApp();
   const navigate = useNavigate();
   const [logoError, setLogoError] = useState(false);
+  const modulos = useModulos();
 
   const mainModules = [
     {
@@ -37,12 +39,14 @@ const Home = () => {
       title: 'Delivery',
       description: 'Gestión de entregas y pedidos',
       color: 'from-orange-500 to-orange-600',
-      permission: 'delivery.ver'
+      permission: 'delivery.ver',
+      ocultable: 'delivery'
     }
   ];
 
   // Filter modules by user permissions
   const visibleModules = mainModules.filter(module => {
+    if (!visibleEnInstancia(module, modulos)) return false;
     if (!module.permission) return true; // No permission required
     
     // Si permission es array, verificar si tiene al menos uno

@@ -27,6 +27,7 @@ import {
 } from '../components/ui/dialog';
 import { Users, Plus, Loader2, Search, Edit, Trash2, CreditCard, DollarSign, Check } from 'lucide-react';
 import { toast } from 'sonner';
+import { useModulos } from '../lib/modulos';
 
 const formatCurrency = (val) => {
   return new Intl.NumberFormat('es-PY', {
@@ -39,8 +40,12 @@ const formatCurrency = (val) => {
 
 const CLIENTES_POR_PAGINA = 100;
 
+// N.º de cliente, plazo de crédito y datos de turista (vacíos en un cliente nuevo)
+const DATOS_NOTA_VACIOS = { numero: '', dias_credito: '0', es_turista: false, pais: '', pasaporte: '' };
+
 const Clientes = () => {
   const { api, empresa, userPermisos } = useApp();
+  const turismoActivo = useModulos()?.turismo === true;
   // Página actual del listado (GET /clientes/buscar): búsqueda y paginación en el servidor
   const [clientesPagina, setClientesPagina] = useState({ items: [], total: 0 });
   const [cargandoMas, setCargandoMas] = useState(false);
@@ -67,6 +72,7 @@ const Clientes = () => {
     acepta_cheque: false,
     descuento_porcentaje: '0',
     limite_credito: '1',
+    ...DATOS_NOTA_VACIOS,
     ...fiscalesDesde(null)
   });
 
@@ -126,6 +132,7 @@ const Clientes = () => {
       acepta_cheque: false,
       descuento_porcentaje: '0',
       limite_credito: '1',
+      ...DATOS_NOTA_VACIOS,
       ...fiscalesDesde(null)
     });
     setEditingId(null);
@@ -143,6 +150,11 @@ const Clientes = () => {
       acepta_cheque: cliente.acepta_cheque || false,
       descuento_porcentaje: cliente.descuento_porcentaje?.toString() || '0',
       limite_credito: cliente.limite_credito?.toString() || '0',
+      numero: cliente.numero ? String(cliente.numero) : '',
+      dias_credito: String(cliente.dias_credito ?? 0),
+      es_turista: !!cliente.es_turista,
+      pais: cliente.pais || '',
+      pasaporte: cliente.pasaporte || '',
       ...fiscalesDesde(cliente)
     });
     setEditingId(cliente.id);
@@ -163,6 +175,9 @@ const Clientes = () => {
         ...formData,
         descuento_porcentaje: parseFloat(formData.descuento_porcentaje) || 0,
         limite_credito: parseFloat(formData.limite_credito) || 0,
+        // N.º vacío: el servidor le da el siguiente (al crear) o deja el que tenía (al editar)
+        numero: formData.numero ? parseInt(formData.numero, 10) : null,
+        dias_credito: parseInt(formData.dias_credito, 10) || 0,
         ...fiscalesParaEnviar(formData)
       };
 
@@ -277,6 +292,29 @@ const Clientes = () => {
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="grid grid-cols-2 gap-4">
                 <div>
+                  <Label>N.º de cliente</Label>
+                  <Input
+                    type="number"
+                    min="1"
+                    value={formData.numero}
+                    onChange={(e) => setFormData({...formData, numero: e.target.value})}
+                    placeholder={editingId ? '' : 'El siguiente'}
+                    data-testid="cliente-numero"
+                  />
+                </div>
+                <div>
+                  <Label>Días de crédito</Label>
+                  <Input
+                    type="number"
+                    min="0"
+                    max="365"
+                    value={formData.dias_credito}
+                    onChange={(e) => setFormData({...formData, dias_credito: e.target.value})}
+                    title="Plazo habitual de sus ventas a crédito (vencimiento)"
+                    data-testid="cliente-dias-credito"
+                  />
+                </div>
+                <div>
                   <Label>Nombre *</Label>
                   <Input
                     value={formData.nombre}
@@ -361,6 +399,32 @@ const Clientes = () => {
                   <Label htmlFor="acepta_cheque">Acepta Cheque</Label>
                 </div>
               </div>
+              {turismoActivo && (
+                <div className="rounded-lg border p-3 space-y-3" data-testid="cliente-turista">
+                  <div className="flex items-center space-x-2">
+                    <Checkbox
+                      id="es_turista"
+                      checked={formData.es_turista}
+                      onCheckedChange={(checked) => setFormData({...formData, es_turista: !!checked})}
+                    />
+                    <Label htmlFor="es_turista">Turista extranjero (se le vende con régimen turismo)</Label>
+                  </div>
+                  {formData.es_turista && (
+                    <div className="grid grid-cols-2 gap-4">
+                      <div>
+                        <Label>Pasaporte</Label>
+                        <Input value={formData.pasaporte} className="font-mono" data-testid="cliente-pasaporte"
+                               onChange={(e) => setFormData({...formData, pasaporte: e.target.value})} />
+                      </div>
+                      <div>
+                        <Label>País</Label>
+                        <Input value={formData.pais} data-testid="cliente-pais"
+                               onChange={(e) => setFormData({...formData, pais: e.target.value})} />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               <DatosFiscalesCliente valor={formData} onCambio={(cambios) => setFormData((f) => ({ ...f, ...cambios }))} />
               <div className="flex justify-end gap-2">
                 <Button type="button" variant="outline" onClick={() => setDialogOpen(false)}>
@@ -399,6 +463,7 @@ const Clientes = () => {
           <Table>
             <TableHeader>
               <TableRow className="table-compact">
+                <TableHead className="w-20">N.º</TableHead>
                 <TableHead>Cliente</TableHead>
                 <TableHead>RUC</TableHead>
                 <TableHead>Teléfono</TableHead>
@@ -411,6 +476,7 @@ const Clientes = () => {
             <TableBody>
               {filteredClientes.map((cliente) => (
                 <TableRow key={cliente.id} data-testid={`cliente-row-${cliente.id}`}>
+                  <TableCell className="font-mono text-sm">{cliente.numero ?? '-'}</TableCell>
                   <TableCell>
                     <div>
                       <p className="font-medium">{cliente.nombre} {cliente.apellido}</p>
@@ -419,7 +485,12 @@ const Clientes = () => {
                       )}
                     </div>
                   </TableCell>
-                  <TableCell className="font-mono text-sm">{cliente.ruc || '-'}</TableCell>
+                  <TableCell className="font-mono text-sm">
+                    {cliente.ruc || cliente.cedula || '-'}
+                    {cliente.es_turista && cliente.pasaporte && (
+                      <span className="block text-xs text-muted-foreground">Pasaporte {cliente.pasaporte}</span>
+                    )}
+                  </TableCell>
                   <TableCell>{cliente.telefono || '-'}</TableCell>
                   <TableCell>
                     {cliente.descuento_porcentaje > 0 && (
@@ -538,6 +609,9 @@ const Clientes = () => {
                         </p>
                         <p className="text-xs text-muted-foreground mt-1">
                           Fecha: {new Date(credito.fecha_venta + 'T12:00:00').toLocaleDateString('es-PY', { timeZone: 'America/Asuncion' })}
+                          {credito.fecha_vencimiento && (
+                            <> · Vence: {new Date(credito.fecha_vencimiento + 'T12:00:00').toLocaleDateString('es-PY', { timeZone: 'America/Asuncion' })}</>
+                          )}
                         </p>
                         
                         {/* Pagos realizados */}

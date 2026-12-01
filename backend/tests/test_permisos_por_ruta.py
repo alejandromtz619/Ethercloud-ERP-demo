@@ -92,5 +92,11 @@ def test_modulos_de_la_instancia(client, usuarios, monkeypatch):
     monkeypatch.setattr(server, "MODULOS_ACTIVOS", {"fe"})
     r = client.get("/api/sistema/modulos", headers=usuarios["sinrol@test.com"])  # cualquier usuario con sesión
     assert r.status_code == 200
-    assert r.json() == {"fe": True, "crm": False, "crm_ia": False, "crm_ads": False}
+    assert r.json() == {"fe": True, "crm": False, "crm_ia": False, "crm_ads": False,
+                        "compras": False, "seriales": False, "recibos": False, "remisiones": False, "importar": False,
+                        "turismo": False,
+                        "laboratorio": True, "delivery": True, "funcionarios": True, "flota": True}
+    # los de la base se apagan con MODULOS_OCULTOS
+    monkeypatch.setattr(server, "MODULOS_OCULTOS", {"delivery"})
+    assert client.get("/api/sistema/modulos", headers=usuarios["sinrol@test.com"]).json()["delivery"] is False
     assert client.get("/api/sistema/modulos").status_code == 401

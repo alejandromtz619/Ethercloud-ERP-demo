@@ -5,7 +5,7 @@ import {
   LayoutDashboard, ShoppingCart, Truck, Package, Users, Building2, 
   FlaskConical, Warehouse, Car, FileText, Settings, UserCog, LogOut,
   Menu, X, ChevronDown, Sun, Moon, Tag, Shield, History, FileBarChart, Layers, BarChart2, Receipt,
-  FileSpreadsheet, MessagesSquare, SlidersHorizontal, FileCheck2
+  FileSpreadsheet, MessagesSquare, SlidersHorizontal, FileCheck2, PackageCheck, ScanLine
 } from 'lucide-react';
 import Clock from './Clock';
 import { Button } from '../components/ui/button';
@@ -19,23 +19,26 @@ import {
 } from '../components/ui/dropdown-menu';
 import { cn } from '../lib/utils';
 import { resolverImagenUrl } from '../lib/imagenes';
+import { useModulos, visibleEnInstancia } from '../lib/modulos';
 
 const allMenuItems = [
   { path: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
   { path: '/ventas', icon: ShoppingCart, label: 'Ventas' },
   { path: '/historial-ventas', icon: History, label: 'Historial Ventas' },
   { path: '/presupuestos', icon: FileSpreadsheet, label: 'Presupuestos' },
-  { path: '/delivery', icon: Truck, label: 'Delivery' },
-  { path: '/laboratorio', icon: FlaskConical, label: 'Laboratorio' },
+  { path: '/delivery', icon: Truck, label: 'Delivery', ocultable: 'delivery' },
+  { path: '/laboratorio', icon: FlaskConical, label: 'Laboratorio', ocultable: 'laboratorio' },
   { path: '/productos', icon: Package, label: 'Productos' },
   { path: '/marcas', icon: Tag, label: 'Marcas' },
   { path: '/categorias', icon: Layers, label: 'Categorías' },
   { path: '/proveedores', icon: Building2, label: 'Proveedores' },
+  { path: '/compras', icon: PackageCheck, label: 'Compras', modulo: 'compras' },
+  { path: '/seriales', icon: ScanLine, label: 'Seriales', modulo: 'seriales' },
   { path: '/clientes', icon: Users, label: 'Clientes' },
-  { path: '/funcionarios', icon: UserCog, label: 'Funcionarios' },
+  { path: '/funcionarios', icon: UserCog, label: 'Funcionarios', ocultable: 'funcionarios' },
   { path: '/gastos', icon: Receipt, label: 'Gastos' },
   { path: '/stock', icon: Warehouse, label: 'Stock' },
-  { path: '/flota', icon: Car, label: 'Flota' },
+  { path: '/flota', icon: Car, label: 'Flota', ocultable: 'flota' },
   { path: '/facturas', icon: FileText, label: 'Facturas' },
   { path: '/documentos-electronicos', icon: FileCheck2, label: 'Docs. electrónicos', modulo: 'fe' },
   { path: '/reportes', icon: FileBarChart, label: 'Reportes' },
@@ -47,12 +50,10 @@ const allMenuItems = [
 ];
 
 const Layout = ({ children }) => {
-  const { user, empresa, logout, theme, setTheme, canAccessRoute, primaryColor, api, hasPermission } = useApp();
-  // Módulos de la instancia (MODULOS en el backend): el CRM aparece sólo si está instalado
-  const [modulos, setModulos] = React.useState({});
-  React.useEffect(() => {
-    api('/sistema/modulos').then(setModulos).catch(() => setModulos({}));
-  }, [api]);
+  const { user, empresa, logout, theme, setTheme, canAccessRoute, primaryColor, hasPermission, apariencia, etiquetas } = useApp();
+  // Módulos de la instancia (MODULOS y MODULOS_OCULTOS en el backend): el CRM aparece sólo si está
+  // instalado; Delivery, Laboratorio, Funcionarios y Flota, salvo que la instancia los oculte
+  const modulos = useModulos();
 
   const getInitials = (nombre) => {
     if (!nombre) return '?';
@@ -67,8 +68,15 @@ const Layout = ({ children }) => {
   React.useEffect(() => { setLogoError(false); }, [empresa?.logo_url]);
 
   // Filter menu items based on user permissions
-  // Las pantallas de un módulo (p. ej. fe) aparecen sólo si la instancia lo tiene
-  const menuItems = allMenuItems.filter(item => canAccessRoute(item.path) && (!item.modulo || modulos[item.modulo]));
+  // Las pantallas de un módulo aparecen según la instancia (ver lib/modulos.js)
+  const menuItems = allMenuItems
+    .filter(item => canAccessRoute(item.path) && visibleEnInstancia(item, modulos))
+    .map(item => (item.path === '/categorias' ? { ...item, label: etiquetas.categorias } : item));
+  // Menú con el color de la empresa (tema "marca" y color de menú configurado)
+  const menuMarca = primaryColor === 'marca' && apariencia.color_menu ? apariencia.color_menu : null;
+  const tonoMenu = menuMarca ? { borde: 'border-white/10', hover: 'hover:bg-white/10' }
+    : primaryColor === 'ether' ? { borde: 'border-[#2a2a2a]', hover: 'hover:bg-[#2a2a2a]' }
+    : { borde: 'border-neutral-800', hover: 'hover:bg-neutral-800' };
 
   const handleLogout = () => {
     logout();
@@ -79,19 +87,19 @@ const Layout = ({ children }) => {
   const mobileNavItems = [
     { path: '/dashboard', icon: LayoutDashboard, label: 'Dashboard' },
     { path: '/ventas', icon: ShoppingCart, label: 'Ventas' },
-    { path: '/delivery', icon: Truck, label: 'Delivery' },
-  ];
+    { path: '/delivery', icon: Truck, label: 'Delivery', ocultable: 'delivery' },
+  ].filter((item) => visibleEnInstancia(item, modulos));
 
   return (
     <div className="min-h-screen bg-background">
       {/* Desktop Sidebar */}
       <aside className={cn(
         "fixed left-0 top-0 z-40 h-screen w-64 text-white transition-transform lg:translate-x-0",
-        primaryColor === 'ether' ? "bg-[#141414]" : "bg-neutral-900",
+        menuMarca ? null : primaryColor === 'ether' ? "bg-[#141414]" : "bg-neutral-900",
         sidebarOpen ? "translate-x-0" : "-translate-x-full"
-      )}>
+      )} style={menuMarca ? { backgroundColor: menuMarca } : undefined}>
         {/* Logo */}
-        <div className={cn("flex h-16 items-center justify-between px-4 border-b", primaryColor === 'ether' ? "border-[#2a2a2a]" : "border-neutral-800")}>
+        <div className={cn("flex h-16 items-center justify-between px-4 border-b", tonoMenu.borde)}>
           <div className="flex items-center gap-2">
             {empresa?.logo_url && !logoError ? (
               <img src={resolverImagenUrl(empresa.logo_url)} alt={empresa.nombre} className="w-8 h-8 object-contain rounded-md" onError={() => setLogoError(true)} />
@@ -107,7 +115,7 @@ const Layout = ({ children }) => {
           <Button 
             variant="ghost" 
             size="icon" 
-            className="lg:hidden text-white hover:bg-neutral-800"
+            className={cn("lg:hidden text-white", tonoMenu.hover)}
             onClick={() => setSidebarOpen(false)}
           >
             <X className="h-5 w-5" />
@@ -126,7 +134,7 @@ const Layout = ({ children }) => {
                   "flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium transition-colors",
                   isActive 
                     ? "bg-primary text-primary-foreground" 
-                    : cn("text-neutral-300 hover:text-white", primaryColor === 'ether' ? "hover:bg-[#2a2a2a]" : "hover:bg-neutral-800")
+                    : cn("text-neutral-300 hover:text-white", tonoMenu.hover)
                 )}
               >
                 <item.icon className="h-5 w-5" />
@@ -139,7 +147,7 @@ const Layout = ({ children }) => {
                 href="/crm/"
                 className={cn(
                   "flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium transition-colors text-neutral-300 hover:text-white",
-                  primaryColor === 'ether' ? "hover:bg-[#2a2a2a]" : "hover:bg-neutral-800"
+                  tonoMenu.hover
                 )}
                 data-testid="menu-crm"
               >

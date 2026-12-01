@@ -23,6 +23,8 @@ import { toast } from 'sonner';
 import { cn } from '../lib/utils';
 import { DatePickerInput } from './ui/date-picker-input';
 import { Alert, AlertDescription } from './ui/alert';
+import { Textarea } from './ui/textarea';
+import { useModulos } from '../lib/modulos';
 
 const ALMACEN_DEFAULT_NOMBRE = 'Tienda';
 
@@ -34,14 +36,19 @@ const emptyForm = {
   precio_venta: '',
   condicion_pago: 'contado',
   fecha_limite_pago: '',
-  notas: ''
+  notas: '',
+  seriales: ''
 };
+// Seriales pegados o escaneados: uno por línea (también separados por espacios, comas o punto y coma)
+const listaSeriales = (texto) => (texto || '').split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean);
 
 // Dialog de entrada de stock reutilizable desde Stock.js y Productos.js.
 // El almacén se resuelve automáticamente a "Tienda" (único almacén operativo)
 // y nunca se muestra al usuario.
 const EntradaStockDialog = ({ open, onOpenChange, productoIdInicial, onSuccess }) => {
   const { api, empresa } = useApp();
+  // Módulo seriales: un producto que controla serial pide uno por unidad que entra
+  const pideSeriales = useModulos()?.seriales === true;
   const [productoSel, setProductoSel] = useState(null);
   const [proveedores, setProveedores] = useState([]);
   const [almacenId, setAlmacenId] = useState(null);
@@ -105,6 +112,11 @@ const EntradaStockDialog = ({ open, onOpenChange, productoIdInicial, onSuccess }
       toast.error('Complete todos los campos');
       return;
     }
+    const conSerial = pideSeriales && !!productoSel?.controla_serial;
+    if (conSerial && listaSeriales(form.seriales).length !== parseInt(form.cantidad)) {
+      toast.error(`Cargá ${form.cantidad} seriales (uno por unidad)`);
+      return;
+    }
     if (form.condicion_pago === 'credito' && !form.proveedor_id) {
       toast.error('Seleccione un proveedor para registrar la deuda a crédito');
       return;
@@ -122,7 +134,8 @@ const EntradaStockDialog = ({ open, onOpenChange, productoIdInicial, onSuccess }
         precio_venta: form.precio_venta ? parseFloat(form.precio_venta) : null,
         condicion_pago: form.condicion_pago || null,
         fecha_limite_pago: form.fecha_limite_pago || null,
-        notas: form.notas || null
+        notas: form.notas || null,
+        seriales: conSerial ? listaSeriales(form.seriales) : null
       };
       await api('/stock/entrada', { method: 'POST', body: JSON.stringify(payload) });
       if (form.condicion_pago === 'credito' && form.proveedor_id) {
@@ -188,6 +201,14 @@ const EntradaStockDialog = ({ open, onOpenChange, productoIdInicial, onSuccess }
               />
             </div>
           </div>
+          {pideSeriales && productoSel?.controla_serial && (
+            <div>
+              <Label>Seriales ({listaSeriales(form.seriales).length}/{parseInt(form.cantidad) || 0})</Label>
+              <Textarea rows={3} className="font-mono text-xs" value={form.seriales}
+                placeholder="Escaneá un serial por unidad (uno por línea)" data-testid="entrada-seriales"
+                onChange={(e) => setForm({ ...form, seriales: e.target.value })} />
+            </div>
+          )}
           {/* Aviso: el producto ya tiene stock */}
           {form.producto_id && stockActual > 0 && (
             <Alert variant="destructive" className="py-2">

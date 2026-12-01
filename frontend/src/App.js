@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AppProvider, useApp } from './context/AppContext';
 import { Toaster } from './components/ui/sonner';
 import Layout from './components/Layout';
+import { useModulos, moduloBaseActivo, modulosCargados } from './lib/modulos';
 import './App.css';
 
 // Login y Home van en el bundle inicial: son la primera pantalla y partirlas
@@ -19,6 +20,8 @@ const Delivery = lazy(() => import('./pages/Delivery'));
 const Laboratorio = lazy(() => import('./pages/Laboratorio'));
 const Productos = lazy(() => import('./pages/Productos'));
 const Proveedores = lazy(() => import('./pages/Proveedores'));
+const Compras = lazy(() => import('./pages/Compras'));
+const Seriales = lazy(() => import('./pages/Seriales'));
 const Clientes = lazy(() => import('./pages/Clientes'));
 const Funcionarios = lazy(() => import('./pages/Funcionarios'));
 const Stock = lazy(() => import('./pages/Stock'));
@@ -45,8 +48,11 @@ const PantallaCarga = () => (
 
 
 // Protected Route Component
-const ProtectedRoute = ({ children, permission }) => {
+// ocultable: módulo de la base (delivery, laboratorio...) que la instancia puede ocultar (MODULOS_OCULTOS)
+// ocultable: módulo de la base que la instancia puede ocultar; modulo: opcional que tiene que estar prendido
+const ProtectedRoute = ({ children, permission, ocultable, modulo }) => {
   const { user, loading, hasPermission } = useApp();
+  const modulos = useModulos();
   
   if (loading) {
     return (
@@ -76,6 +82,16 @@ const ProtectedRoute = ({ children, permission }) => {
     }
   }
   
+  if (ocultable && !moduloBaseActivo(modulos, ocultable)) {
+    return <Navigate to="/home" replace />;
+  }
+
+  if (modulo) {
+    // hasta saber qué módulos tiene la instancia, se espera (si no, se echaría a todos al inicio)
+    if (!modulosCargados(modulos)) return null;
+    if (modulos[modulo] !== true) return <Navigate to="/home" replace />;
+  }
+
   return children;
 };
 
@@ -128,7 +144,7 @@ const AppRoutes = () => {
       <Route 
         path="/delivery" 
         element={
-          <ProtectedRoute permission="delivery.ver">
+          <ProtectedRoute permission="delivery.ver" ocultable="delivery">
             <Layout>
               <Delivery />
             </Layout>
@@ -150,7 +166,7 @@ const AppRoutes = () => {
       <Route 
         path="/laboratorio" 
         element={
-          <ProtectedRoute permission="laboratorio.ver">
+          <ProtectedRoute permission="laboratorio.ver" ocultable="laboratorio">
             <Layout>
               <Laboratorio />
             </Layout>
@@ -191,6 +207,28 @@ const AppRoutes = () => {
         } 
       />
       
+      <Route
+        path="/compras"
+        element={
+          <ProtectedRoute permission="compras.ver" modulo="compras">
+            <Layout>
+              <Compras />
+            </Layout>
+          </ProtectedRoute>
+        }
+      />
+
+      <Route
+        path="/seriales"
+        element={
+          <ProtectedRoute permission="seriales.ver" modulo="seriales">
+            <Layout>
+              <Seriales />
+            </Layout>
+          </ProtectedRoute>
+        }
+      />
+
       <Route 
         path="/clientes" 
         element={
@@ -205,7 +243,7 @@ const AppRoutes = () => {
       <Route 
         path="/funcionarios" 
         element={
-          <ProtectedRoute permission="funcionarios.ver">
+          <ProtectedRoute permission="funcionarios.ver" ocultable="funcionarios">
             <Layout>
               <Funcionarios />
             </Layout>
@@ -227,7 +265,7 @@ const AppRoutes = () => {
       <Route 
         path="/flota" 
         element={
-          <ProtectedRoute permission="flota.ver">
+          <ProtectedRoute permission="flota.ver" ocultable="flota">
             <Layout>
               <Flota />
             </Layout>

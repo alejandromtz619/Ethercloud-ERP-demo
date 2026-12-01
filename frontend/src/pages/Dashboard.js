@@ -18,9 +18,11 @@ import {
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line } from 'recharts';
 import { cn } from '../lib/utils';
+import { useModulos, moduloBaseActivo } from '../lib/modulos';
 
 const Dashboard = () => {
   const { api, empresa } = useApp();
+  const deliveryActivo = moduloBaseActivo(useModulos(), 'delivery');
   const [stats, setStats] = useState(null);
   const [alertas, setAlertas] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -174,19 +176,21 @@ const Dashboard = () => {
           </CardContent>
         </Card>
 
-        <Card className="card-hover">
-          <CardContent className="p-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm text-muted-foreground">Deliverys Pendientes</p>
-                <p className="text-2xl font-bold">{stats?.deliverys_pendientes || 0}</p>
+        {deliveryActivo && (
+          <Card className="card-hover">
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm text-muted-foreground">Deliverys Pendientes</p>
+                  <p className="text-2xl font-bold">{stats?.deliverys_pendientes || 0}</p>
+                </div>
+                <div className="w-12 h-12 rounded-full bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center">
+                  <Truck className="h-6 w-6 text-orange-600 dark:text-orange-400" />
+                </div>
               </div>
-              <div className="w-12 h-12 rounded-full bg-orange-100 dark:bg-orange-900/30 flex items-center justify-center">
-                <Truck className="h-6 w-6 text-orange-600 dark:text-orange-400" />
-              </div>
-            </div>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
+        )}
 
         <Card className="card-hover">
           <CardContent className="p-4">

@@ -47,15 +47,22 @@ def test_lista_publica_coincide_con_lo_registrado():
     assert publicas == RUTAS_PUBLICAS
 
 
+@pytest.fixture
+def todos_los_modulos(monkeypatch):
+    """Con un módulo apagado sus rutas dan 404 antes de mirar el token; acá se prueba el token, así que van todos."""
+    monkeypatch.setattr(server, "MODULOS_ACTIVOS", set(server.MODULOS_DISPONIBLES))
+    monkeypatch.setattr(server, "MODULOS_OCULTOS", set())
+
+
 @pytest.mark.parametrize("method,path", sorted(set(_rutas_api()) - RUTAS_PUBLICAS))
-def test_ruta_privada_rechaza_anonimo(client, method, path):
+def test_ruta_privada_rechaza_anonimo(client, todos_los_modulos, method, path):
     url = re.sub(r"\{[^}]+\}", "1", path)
     r = client.request(method, url)
     assert r.status_code == 401, f"{method} {path} respondió {r.status_code} sin token"
 
 
 @pytest.mark.parametrize("method,path", sorted(set(_rutas_api()) - RUTAS_PUBLICAS))
-def test_ruta_privada_rechaza_token_falsificado_con_secreto_viejo(client, method, path):
+def test_ruta_privada_rechaza_token_falsificado_con_secreto_viejo(client, todos_los_modulos, method, path):
     import jwt
     falso = jwt.encode({"sub": "1"}, "ethercloud-secret-key-change-in-production", algorithm="HS256")
     url = re.sub(r"\{[^}]+\}", "1", path)
@@ -77,7 +84,10 @@ def test_endpoints_de_desarrollo_desactivados(client):
 def test_login_publico_y_marca_de_empresa(client):
     r = client.get("/api/empresas/1/publico")
     assert r.status_code == 200
-    assert set(r.json()) == {"id", "nombre", "logo_url"}
+    assert set(r.json()) == {"id", "nombre", "logo_url", "apariencia"}
+    # de la configuración, sólo los colores y cómo se llama la categoría (configuracion.CLAVES_PUBLICAS)
+    assert set(r.json()["apariencia"]) == {"color_primario", "color_menu", "nombre_categoria", "nombre_categorias",
+                                           "genero_categoria"}
 
 
 def test_sin_permiso_no_puede_crear_usuarios_ni_escalar(client):

@@ -23,7 +23,11 @@ const colorOptions = [
 ];
 
 const Sistema = () => {
-  const { user, theme, setTheme, primaryColor, setPrimaryColor, api } = useApp();
+  const { user, theme, setTheme, primaryColor, setPrimaryColor, api, apariencia } = useApp();
+  // Con colores de la empresa configurados (Configuración › Marca y nombres), son la primera opción
+  const opcionesDeColor = apariencia.color_primario
+    ? [{ id: 'marca', name: 'Colores de la empresa', hex: apariencia.color_primario }, ...colorOptions]
+    : colorOptions;
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
   
@@ -105,7 +109,7 @@ const Sistema = () => {
         body: JSON.stringify({
           usuario_id: user.id,
           tema: theme,
-          color_primario: colorOptions.find(c => c.id === primaryColor)?.hex || '#0044CC'
+          color_primario: opcionesDeColor.find(c => c.id === primaryColor)?.hex || '#0044CC'
         })
       });
       toast.success('Preferencias guardadas');
@@ -178,8 +182,8 @@ const Sistema = () => {
           {/* Color Selection */}
           <div>
             <Label className="mb-3 block">Color Principal</Label>
-            <div className="grid grid-cols-7 gap-3">
-              {colorOptions.map((color) => (
+            <div className="grid grid-cols-4 sm:grid-cols-8 gap-3">
+              {opcionesDeColor.map((color) => (
                 <button
                   key={color.id}
                   onClick={() => {

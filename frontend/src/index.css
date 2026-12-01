@@ -176,6 +176,8 @@
 [data-theme-color="red"]    { --primary: 0 84% 50%;   --primary-foreground: 0 0% 100%; --ring: 0 84% 50%; }
 [data-theme-color="orange"] { --primary: 24 100% 50%; --primary-foreground: 0 0% 100%; --ring: 24 100% 50%; }
 [data-theme-color="teal"]   { --primary: 180 70% 40%; --primary-foreground: 0 0% 100%; --ring: 180 70% 40%; }
+/* Colores de la empresa (Configuración › Marca y nombres): AppContext carga las variables --marca-* */
+[data-theme-color="marca"]  { --primary: var(--marca-primary, 220 90% 40%); --primary-foreground: var(--marca-primary-foreground, 0 0% 100%); --ring: var(--marca-primary, 220 90% 40%); }
 
 /* Ether theme - white buttons, black text, gray accents */
 [data-theme-color="ether"] {

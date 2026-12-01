@@ -154,6 +154,12 @@ class ClienteBase(BaseModel):
     departamento: Optional[int] = None
     distrito: Optional[int] = None
     ciudad: Optional[int] = None
+    # N.º de cliente: vacío = el siguiente (numeracion.py); se carga a mano al traer los del sistema anterior
+    numero: Optional[int] = Field(None, ge=1, le=9_999_999)
+    dias_credito: int = Field(0, ge=0, le=365)  # plazo habitual de sus ventas a crédito
+    es_turista: bool = False                    # turista extranjero: se le vende con régimen turismo
+    pais: Optional[str] = Field(None, max_length=100)
+    pasaporte: Optional[str] = Field(None, max_length=50)
 
 class ClienteCreate(ClienteBase):
     empresa_id: int
@@ -194,6 +200,7 @@ class CreditoClienteResponse(CreditoClienteBase):
     cliente_id: int
     venta_id: Optional[int] = None
     fecha_venta: Optional[date] = None
+    fecha_vencimiento: Optional[date] = None
     pagado: bool
     creado_en: Optional[datetime] = None
 
@@ -334,6 +341,14 @@ class ProductoBase(BaseModel):
     proveedor_id: Optional[int] = None
     tasa_iva: Literal[10, 5, 0] = 10  # IVA incluido en el precio; 0 = exento
     unidad_medida: int = 77  # código de SIFEN (fiscal/catalogos.json)
+    # Comercio
+    codigo_interno: Optional[str] = Field(None, max_length=50)
+    # Código con el que lo conoce el proveedor principal (proveedor_id). Se guarda en proveedor_productos.sku
+    codigo_proveedor: Optional[str] = Field(None, max_length=100)
+    es_servicio: bool = False
+    apto_regimen: bool = True
+    unidades_por_caja: int = Field(1, ge=1, le=100000)
+    controla_serial: bool = False
 
 class ProductoCreate(ProductoBase):
     empresa_id: int
@@ -348,6 +363,7 @@ class ProductoResponse(ProductoBase):
 
 class ProductoConStock(ProductoResponse):
     stock_total: int = 0
+    serial_escaneado: Optional[str] = None  # GET /productos/codigo/{codigo} cuando el código era un serial
     categoria_nombre: Optional[str] = None
     marca_nombre: Optional[str] = None
     proveedor_nombre: Optional[str] = None
@@ -451,6 +467,7 @@ class MovimientoStockCreate(MovimientoStockBase):
     condicion_pago: Optional[str] = None  # 'contado' o 'credito'
     fecha_limite_pago: Optional[date] = None
     notas: Optional[str] = None
+    seriales: Optional[List[str]] = Field(None, max_length=10000)  # módulo seriales: uno por unidad
 
 class MovimientoStockResponse(MovimientoStockBase):
     model_config = ConfigDict(from_attributes=True)
@@ -506,6 +523,9 @@ class VentaItemBase(BaseModel):
     cantidad: int
     precio_unitario: Decimal
     observaciones: Optional[str] = None
+    cajas: Optional[int] = Field(None, ge=1)  # productos por caja: cuántas cajas (informativo, se imprime)
+    # números de serie elegidos (módulo seriales): uno por unidad para confirmar; se imprimen en la factura
+    seriales: Optional[List[str]] = Field(None, max_length=10000)
 
 class VentaItemCreate(VentaItemBase):
     pass
@@ -526,6 +546,12 @@ class VentaBase(BaseModel):
     representante_cliente_id: Optional[int] = None
     tipo_pago: TipoPago = TipoPago.EFECTIVO
     es_delivery: bool = False
+    # Nota de pedido
+    vendedor_id: Optional[int] = None                         # vacío = quien carga la venta
+    dias_credito: Optional[int] = Field(None, ge=0, le=365)   # a crédito; vacío = los del cliente
+    regimen_turismo: bool = False                             # turista extranjero: toda la venta exenta
+    pasaporte: Optional[str] = Field(None, max_length=50)
+    pais: Optional[str] = Field(None, max_length=100)
 
 class VentaCreate(VentaBase):
     empresa_id: int
@@ -537,6 +563,11 @@ class VentaUpdate(BaseModel):
     representante_cliente_id: Optional[int] = None
     tipo_pago: Optional[TipoPago] = None
     es_delivery: Optional[bool] = None
+    vendedor_id: Optional[int] = None
+    dias_credito: Optional[int] = Field(None, ge=0, le=365)
+    regimen_turismo: Optional[bool] = None
+    pasaporte: Optional[str] = Field(None, max_length=50)
+    pais: Optional[str] = Field(None, max_length=100)
     items: Optional[List[VentaItemCreate]] = None
 
 class FechaImpresionUpdate(BaseModel):
@@ -558,12 +589,16 @@ class VentaResponse(VentaBase):
     creado_en: Optional[datetime] = None
     fecha_impresion_boleta: Optional[date] = None
     fecha_impresion_factura: Optional[date] = None
+    numero_nota: Optional[int] = None
+    numero_factura: Optional[str] = None
+    timbrado: Optional[str] = None
     aviso_fiscal: Optional[str] = None  # al anular: qué se hizo con la factura electrónica (cancelación, nota de crédito)
 
 class VentaConDetalles(VentaResponse):
     items: List[VentaItemResponse] = []
     cliente_nombre: Optional[str] = None
     cliente_ruc: Optional[str] = None
+    vendedor_nombre: Optional[str] = None
 
 # Presupuesto
 class PresupuestoItemCreate(BaseModel):

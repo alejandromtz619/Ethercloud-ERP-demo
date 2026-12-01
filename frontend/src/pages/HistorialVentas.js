@@ -531,7 +531,7 @@ setTimeout(fetchVentas, 100);
               <Table>
                 <TableHeader>
                   <TableRow className="table-compact">
-                    <TableHead>ID</TableHead>
+                    <TableHead>N.º</TableHead>
                     <TableHead>Fecha</TableHead>
                     <TableHead>Cliente</TableHead>
                     <TableHead>Tipo Pago</TableHead>
@@ -552,7 +552,13 @@ setTimeout(fetchVentas, 100);
                       : null;
                     return (
                     <TableRow key={venta.id}>
-                      <TableCell className="font-mono text-sm">{venta.id}</TableCell>
+                      <TableCell className="font-mono text-sm" title={`Venta #${venta.id}`}>
+                        {venta.numero_nota ?? venta.id}
+                        {venta.numero_factura && (
+                          <span className="block text-[11px] text-muted-foreground" title="Factura">F {venta.numero_factura}</span>
+                        )}
+                        {venta.regimen_turismo && <Badge variant="outline" className="text-[10px] px-1 py-0 mt-0.5">Turismo</Badge>}
+                      </TableCell>
                       <TableCell>
                         {new Date(venta.creado_en).toLocaleDateString('es-PY')}
                         <span className="text-xs text-muted-foreground block">
@@ -576,6 +582,9 @@ setTimeout(fetchVentas, 100);
                       </TableCell>
                       <TableCell>
                         <span className="font-medium">{venta.cliente_nombre}</span>
+                        {venta.vendedor_nombre && (
+                          <span className="text-xs text-muted-foreground block">Vend.: {venta.vendedor_nombre}</span>
+                        )}
                         {venta.cliente_ruc && (
                           <span className="text-xs text-muted-foreground block">
                             RUC: {venta.cliente_ruc}
@@ -677,7 +686,9 @@ setTimeout(fetchVentas, 100);
         <DialogContent className="max-w-2xl">
           <DialogDescription className="hidden">Detalles de la venta</DialogDescription>
           <DialogHeader>
-            <DialogTitle>Detalle de Venta #{selectedVenta?.id}</DialogTitle>
+            <DialogTitle>
+              {selectedVenta?.numero_nota ? `Nota de pedido N.º ${selectedVenta.numero_nota}` : `Detalle de Venta #${selectedVenta?.id}`}
+            </DialogTitle>
           </DialogHeader>
           {selectedVenta && (
             <div className="space-y-4">
@@ -700,6 +711,32 @@ setTimeout(fetchVentas, 100);
                   <Label className="text-muted-foreground">Estado</Label>
                   <p>{getEstadoBadge(selectedVenta.estado)}</p>
                 </div>
+                {selectedVenta.vendedor_nombre && (
+                  <div>
+                    <Label className="text-muted-foreground">Vendedor/a</Label>
+                    <p className="font-medium">{selectedVenta.vendedor_nombre}</p>
+                  </div>
+                )}
+                {selectedVenta.numero_factura && (
+                  <div>
+                    <Label className="text-muted-foreground">Factura</Label>
+                    <p className="font-medium font-mono">{selectedVenta.numero_factura}
+                      {selectedVenta.timbrado && <span className="text-xs text-muted-foreground"> · timbrado {selectedVenta.timbrado}</span>}
+                    </p>
+                  </div>
+                )}
+                {selectedVenta.tipo_pago === 'CREDITO' && selectedVenta.dias_credito > 0 && (
+                  <div>
+                    <Label className="text-muted-foreground">Plazo</Label>
+                    <p className="font-medium">{selectedVenta.dias_credito} días</p>
+                  </div>
+                )}
+                {selectedVenta.regimen_turismo && (
+                  <div>
+                    <Label className="text-muted-foreground">Régimen turismo</Label>
+                    <p className="font-medium">Pasaporte {selectedVenta.pasaporte}{selectedVenta.pais ? ` (${selectedVenta.pais})` : ''}</p>
+                  </div>
+                )}
               </div>
               
               <div>
@@ -717,7 +754,10 @@ setTimeout(fetchVentas, 100);
                     {selectedVenta.items?.map((item, idx) => (
                       <TableRow key={idx}>
                         <TableCell>{item.cantidad}</TableCell>
-                        <TableCell>{item.producto_nombre || item.materia_nombre || item.descripcion || `Producto #${item.producto_id || item.materia_laboratorio_id}`}</TableCell>
+                        <TableCell>
+                          {item.producto_nombre || item.materia_nombre || item.descripcion || `Producto #${item.producto_id || item.materia_laboratorio_id}`}
+                          {item.seriales?.length > 0 && <span className="block text-[11px] font-mono text-muted-foreground break-all">S/N {item.seriales.join(', ')}</span>}
+                        </TableCell>
                         <TableCell className="text-right font-mono-data">
                           {formatCurrency(item.precio_unitario)}
                         </TableCell>

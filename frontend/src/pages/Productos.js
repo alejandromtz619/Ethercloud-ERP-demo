@@ -24,12 +24,107 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '../components/ui/dialog';
-import { Package, Plus, Minus, Loader2, Search, Edit, Trash2, Upload, Expand, X, Check, ChevronDown, AlertTriangle } from 'lucide-react';
+import { Package, Plus, Minus, Loader2, Search, Edit, Trash2, Upload, Expand, X, Check, ChevronDown, AlertTriangle, Plane, ScanLine, Wrench, Boxes, Wand2, Tag } from 'lucide-react';
+import { Checkbox } from '../components/ui/checkbox';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../components/ui/dropdown-menu';
+import EtiquetasDialog from '../components/Etiquetas';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import EntradaStockDialog from '../components/EntradaStockDialog';
 import SalidaStockDialog from '../components/SalidaStockDialog';
 
 const PRODUCTOS_POR_PAGINA = 100;
+
+const gsFmt = (n) => 'Gs. ' + Math.round(Number(n) || 0).toLocaleString('es-PY');
+
+/** Margen sobre el costo; si se escribe un %, calcula el precio de venta (redondeado a 500) */
+function MargenProducto({ costo, venta, onVenta }) {
+  const c = Number(costo) || 0; const v = Number(venta) || 0;
+  const actual = c > 0 && v > 0 ? Math.round(((v - c) / c) * 100) : null;
+  const [pct, setPct] = React.useState('');
+  const aplicar = () => { const p = Number(pct); if (c > 0 && p >= 0) onVenta(Math.round((c * (1 + p / 100)) / 500) * 500); };
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-sm rounded-md bg-muted/50 px-3 py-2" data-testid="producto-margen">
+      <span className="text-muted-foreground">Margen sobre el costo:</span>
+      <span className="font-mono font-semibold">{actual === null ? '—' : `${actual}%`}</span>
+      <span className="text-muted-foreground ml-auto">Calcular venta con</span>
+      <Input type="number" value={pct} onChange={(e) => setPct(e.target.value)} placeholder="%" className="h-8 w-20" disabled={!c} />
+      <Button type="button" size="sm" variant="outline" onClick={aplicar} disabled={!c || pct === ''}>Aplicar</Button>
+    </div>
+  );
+}
+
+function EtiquetasProducto({ p, modulos }) {
+  const items = [];
+  if (p.es_servicio) items.push([Wrench, 'Servicio']);
+  if (p.controla_serial && modulos.seriales) items.push([ScanLine, 'Serial']);
+  if (p.apto_regimen && !p.es_servicio && modulos.turismo) items.push([Plane, 'Régimen']);
+  if (p.unidades_por_caja > 1) items.push([Boxes, `Caja x${p.unidades_por_caja}`]);
+  if (!items.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1 mt-1">
+      {items.map(([Icon, t]) => (
+        <span key={t} className="inline-flex items-center gap-1 rounded border px-1.5 py-0 text-[10px] text-muted-foreground"><Icon className="h-3 w-3" />{t}</span>
+      ))}
+    </div>
+  );
+}
+
+
+/** Generador de código: EAN-13 interno (prefijo 20, uso dentro del comercio) o código por categoría (BI0007) */
+function GeneradorCodigo({ categoriaId, onCodigo }) {
+  const { api, empresa, etiquetas: et } = useApp();
+  const generar = async (tipo) => {
+    try {
+      const qs = new URLSearchParams({ empresa_id: empresa.id, tipo });
+      if (categoriaId) qs.set('categoria_id', categoriaId);
+      const r = await api(`/productos/generar-codigo?${qs}`);
+      onCodigo(r.codigo);
+      toast.success(`Código generado: ${r.codigo}`);
+    } catch (e) { toast.error(e.message); }
+  };
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" variant="outline" size="sm" className="h-9 shrink-0" data-testid="generar-codigo"><Wand2 className="h-4 w-4 mr-1" />Generar</Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-72">
+        <DropdownMenuItem onClick={() => generar('ean13')} data-testid="generar-ean13">
+          <div><p className="font-medium">EAN-13 interno</p><p className="text-xs text-muted-foreground">13 dígitos (200…). Lo lee cualquier lector de barras.</p></div>
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => generar('sector')} data-testid="generar-sector">
+          <div><p className="font-medium">Código por {et.categoriaMin}</p><p className="text-xs text-muted-foreground">Dos letras {et.dela} {et.categoriaMin} + número (BI0007). {categoriaId ? '' : `Elegí ${et.la} ${et.categoriaMin} primero.`}</p></div>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** Stock valorizado al costo y a precio de venta (sin servicios) */
+function StockValorizado() {
+  const { api, empresa } = useApp();
+  const [r, setR] = React.useState(null);
+  React.useEffect(() => {
+    if (empresa?.id) api(`/productos/resumen-stock?empresa_id=${empresa.id}`).then(setR).catch(() => {});
+  }, [api, empresa?.id]);
+  if (!r) return null;
+  const tarjetas = [
+    ['Stock valorizado al costo', gsFmt(r.valor_costo), `${r.unidades.toLocaleString('es-PY')} unidades en ${r.productos} productos`],
+    ['Stock a precio de venta', gsFmt(r.valor_venta), `Ganancia potencial ${gsFmt(Number(r.valor_venta) - Number(r.valor_costo))}`],
+    ['Margen promedio', `${Math.round(r.margen_promedio * 100)}%`, 'Ponderado por el stock'],
+    ['Sin stock / bajo mínimo', `${r.sin_stock} / ${r.bajo_minimo}`, 'Productos a reponer'],
+  ];
+  return (
+    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="stock-valorizado">
+      {tarjetas.map(([t, v, s]) => (
+        <Card key={t}><CardContent className="p-4">
+          <p className="text-sm text-muted-foreground">{t}</p>
+          <p className="text-xl font-bold font-mono-data mt-1">{v}</p>
+          <p className="text-xs text-muted-foreground mt-1">{s}</p>
+        </CardContent></Card>
+      ))}
+    </div>
+  );
+}
 import { Popover, PopoverContent, PopoverTrigger } from '../components/ui/popover';
 import { DatePickerInput } from '../components/ui/date-picker-input';
 import {
@@ -44,7 +139,7 @@ import { toast } from 'sonner';
 import { resolverImagenUrl } from '../lib/imagenes';
 
 const Productos = () => {
-  const { api, empresa, userPermisos } = useApp();
+  const { api, empresa, userPermisos, etiquetas: et } = useApp();
   // Unidades de medida de SIFEN, sólo con el módulo de factura electrónica
   const modulos = useModulos();
   const [unidades, setUnidades] = useState([]);
@@ -81,6 +176,7 @@ const Productos = () => {
   const [entradaDialogOpen, setEntradaDialogOpen] = useState(false);
   const [salidaDialogOpen, setSalidaDialogOpen] = useState(false);
   const [selectedProductoId, setSelectedProductoId] = useState(null);
+  const [etiquetas, setEtiquetas] = useState(null); // { inicial: [{producto, cantidad}] }
 
   const [formData, setFormData] = useState({
     nombre: '',
@@ -94,7 +190,13 @@ const Productos = () => {
     proveedor_id: '',
     imagen_url: '',
     tasa_iva: '10',
-    unidad_medida: '77'
+    unidad_medida: '77',
+    codigo_interno: '',
+    codigo_proveedor: '',
+    unidades_por_caja: '1',
+    apto_regimen: true,
+    controla_serial: false,
+    es_servicio: false
   });
 
   const cargarProductos = async (offset = 0) => {
@@ -221,7 +323,13 @@ const Productos = () => {
       proveedor_id: '',
       imagen_url: '',
       tasa_iva: '10',
-      unidad_medida: '77'
+      unidad_medida: '77',
+      codigo_interno: '',
+      codigo_proveedor: '',
+      unidades_por_caja: '1',
+      apto_regimen: true,
+      controla_serial: false,
+      es_servicio: false
     });
     setEditingId(null);
     setCodigoConflicto(null);
@@ -241,7 +349,13 @@ const Productos = () => {
       proveedor_id: producto.proveedor_id?.toString() || '',
       imagen_url: producto.imagen_url || '',
       tasa_iva: (producto.tasa_iva ?? 10).toString(),
-      unidad_medida: (producto.unidad_medida ?? 77).toString()
+      unidad_medida: (producto.unidad_medida ?? 77).toString(),
+      codigo_interno: producto.codigo_interno || '',
+      codigo_proveedor: producto.codigo_proveedor || '',
+      unidades_por_caja: (producto.unidades_por_caja ?? 1).toString(),
+      apto_regimen: producto.apto_regimen ?? true,
+      controla_serial: !!producto.controla_serial,
+      es_servicio: !!producto.es_servicio
     });
     setEditingId(producto.id);
     setDialogOpen(true);
@@ -259,7 +373,10 @@ const Productos = () => {
         proveedor_id: formData.proveedor_id ? parseInt(formData.proveedor_id) : null,
         fecha_vencimiento: formData.fecha_vencimiento || null,
         tasa_iva: parseInt(formData.tasa_iva, 10),
-        unidad_medida: parseInt(formData.unidad_medida, 10) || 77
+        unidad_medida: parseInt(formData.unidad_medida, 10) || 77,
+        unidades_por_caja: parseInt(formData.unidades_por_caja, 10) || 1,
+        codigo_interno: formData.codigo_interno?.trim() || formData.codigo_barra?.trim() || null,
+        codigo_proveedor: formData.codigo_proveedor?.trim() || null
       };
 
       if (editingId) {
@@ -364,6 +481,10 @@ const Productos = () => {
           <h1 className="text-2xl font-bold">Productos</h1>
           <p className="text-muted-foreground">Gestión del catálogo de productos</p>
         </div>
+        <div className="flex gap-2">
+        <Button variant="outline" onClick={() => setEtiquetas({ inicial: [] })} data-testid="etiquetas-btn">
+          <Tag className="mr-2 h-4 w-4" />Etiquetas
+        </Button>
         {userPermisos.includes('productos.crear') && (
           <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) resetForm(); }}>
             <DialogTrigger asChild>
@@ -404,17 +525,34 @@ const Productos = () => {
                       </span>
                     )}
                   </Label>
+                  <div className="flex gap-1">
                   <Input
                     value={formData.codigo_barra}
                     onChange={(e) => setFormData({...formData, codigo_barra: e.target.value})}
                     className={`font-mono ${codigoConflicto ? 'border-amber-500 focus-visible:ring-amber-500' : ''}`}
                     data-testid="producto-codigo"
                   />
+                  <GeneradorCodigo categoriaId={formData.categoria_id}
+                    onCodigo={(c) => setFormData((f) => ({ ...f, codigo_barra: c, codigo_interno: f.codigo_interno || c }))} />
+                  </div>
                   {codigoConflicto && (
                     <p className="text-xs text-amber-600 mt-1">
                       Ya usado por "{codigoConflicto.nombre}" (ID {codigoConflicto.id})
                     </p>
                   )}
+                </div>
+                <div>
+                  <Label>Código interno</Label>
+                  <Input value={formData.codigo_interno} placeholder="Igual al de barra"
+                    onChange={(e) => setFormData({...formData, codigo_interno: e.target.value})}
+                    className="font-mono" data-testid="producto-codigo-interno" />
+                </div>
+                <div>
+                  <Label>Código del proveedor</Label>
+                  <Input value={formData.codigo_proveedor} disabled={!formData.proveedor_id}
+                    placeholder={formData.proveedor_id ? '' : 'Elegí el proveedor'}
+                    onChange={(e) => setFormData({...formData, codigo_proveedor: e.target.value})}
+                    className="font-mono" data-testid="producto-codigo-proveedor" />
                 </div>
                 <div>
                   <Label>Precio de Venta *</Label>
@@ -434,6 +572,10 @@ const Productos = () => {
                     disabled={preciosBloqueados(editingId)}
                     onChange={(e) => setFormData({...formData, precio_costo: e.target.value})}
                   />
+                </div>
+                <div className="col-span-2 -mt-2">
+                  <MargenProducto costo={formData.precio_costo} venta={formData.precio_venta}
+                    onVenta={(v) => setFormData({...formData, precio_venta: String(v)})} />
                 </div>
                 <div>
                   <Label>IVA (incluido en el precio)</Label>
@@ -461,7 +603,7 @@ const Productos = () => {
                   </div>
                 )}
                 <div>
-                  <Label>Categoría</Label>
+                  <Label>{et.categoria}</Label>
                   <Popover open={categoriaOpen} onOpenChange={setCategoriaOpen}>
                     <PopoverTrigger asChild>
                       <button
@@ -478,7 +620,7 @@ const Productos = () => {
                     </PopoverTrigger>
                     <PopoverContent className="w-64 p-0" align="start">
                       <Command>
-                        <CommandInput placeholder="Buscar categoría..." />
+                        <CommandInput placeholder={`Buscar ${et.categoriaMin}...`} />
                         <CommandList>
                           <CommandEmpty>Sin resultados</CommandEmpty>
                           <CommandGroup>
@@ -486,7 +628,7 @@ const Productos = () => {
                               value="__none__"
                               onSelect={() => { setFormData({...formData, categoria_id: ''}); setCategoriaOpen(false); }}
                             >
-                              <span className="text-muted-foreground italic">Sin categoría</span>
+                              <span className="text-muted-foreground italic">Sin {et.categoriaMin}</span>
                             </CommandItem>
                             {categorias.map(c => (
                               <CommandItem
@@ -600,6 +742,30 @@ const Productos = () => {
                   />
                 </div>
                 <div>
+                  <Label>Unidades por caja</Label>
+                  <Input type="number" min="1" value={formData.unidades_por_caja}
+                    onChange={(e) => setFormData({...formData, unidades_por_caja: e.target.value})} data-testid="producto-por-caja" />
+                  <p className="text-xs text-muted-foreground mt-1">Para vender por caja en la nota de pedido</p>
+                </div>
+                <div className="col-span-2 grid gap-2 rounded-md border p-3" data-testid="producto-opciones">
+                  {[
+                    modulos.turismo && ['apto_regimen', 'Apto para régimen de turismo', 'Se puede vender sin IVA a turistas extranjeros'],
+                    modulos.seriales && ['controla_serial', 'Controla número de serie', 'Pide el serial al comprar y al vender (garantías)'],
+                    ['es_servicio', 'Es un servicio (sin stock)', 'Honorarios, armado, mano de obra…'],
+                  ].filter(Boolean).map(([k, t, ayuda]) => (
+                    <label key={k} className="flex items-start gap-2 text-sm cursor-pointer">
+                      <Checkbox checked={!!formData[k]} className="mt-0.5" data-testid={`producto-${k}`}
+                        onCheckedChange={(v) => setFormData({
+                          ...formData, [k]: !!v,
+                          // un servicio no lleva stock ni seriales
+                          ...(k === 'es_servicio' && v ? { controla_serial: false } : {}),
+                          ...(k === 'controla_serial' && v ? { es_servicio: false } : {}),
+                        })} />
+                      <span><span className="font-medium">{t}</span><span className="block text-xs text-muted-foreground">{ayuda}</span></span>
+                    </label>
+                  ))}
+                </div>
+                <div>
                   <Label>URL Imagen</Label>
                   <Input
                     value={formData.imagen_url}
@@ -621,7 +787,10 @@ const Productos = () => {
           </DialogContent>
         </Dialog>
         )}
+        </div>
       </div>
+
+      {userPermisos.includes('productos.ver_costo') && <StockValorizado />}
 
       <Card>
         <CardHeader>
@@ -663,7 +832,7 @@ const Productos = () => {
               </div>
               <div className="relative">
                 <Input
-                  placeholder="Cód. barra..."
+                  placeholder="Código (barra, interno, proveedor)..."
                   className="pl-3 pr-7 h-8 w-40 text-sm font-mono"
                   value={searchCodigo}
                   onChange={(e) => setSearchCodigo(e.target.value)}
@@ -695,7 +864,7 @@ const Productos = () => {
               </div>
               <div className="relative">
                 <Input
-                  placeholder="Categoría..."
+                  placeholder={`${et.categoria}...`}
                   className="pl-3 pr-7 h-8 w-40 text-sm"
                   value={filterCategoria}
                   onChange={(e) => setFilterCategoria(e.target.value)}
@@ -727,7 +896,7 @@ const Productos = () => {
                 <TableHead className="w-16">ID</TableHead>
                 <TableHead>Producto</TableHead>
                 <TableHead>Código</TableHead>
-                <TableHead>Categoría</TableHead>
+                <TableHead>{et.categoria}</TableHead>
                 <TableHead>Precio Costo</TableHead>
                 <TableHead>Precio Venta</TableHead>
                 <TableHead>Ganancia</TableHead>
@@ -743,7 +912,7 @@ const Productos = () => {
                   <TableCell>
                     <div className="flex items-center gap-3">
                       {producto.imagen_url ? (
-                        <div 
+                        <div
                           className="relative w-10 h-10 cursor-pointer group"
                           onClick={() => {
                             setSelectedImage(resolverImagenUrl(producto.imagen_url));
@@ -773,10 +942,16 @@ const Productos = () => {
                         {producto.marca_nombre && (
                           <p className="text-xs text-muted-foreground">{producto.marca_nombre}</p>
                         )}
+                        <EtiquetasProducto p={producto} modulos={modulos} />
                       </div>
                     </div>
                   </TableCell>
-                  <TableCell className="font-mono text-sm">{producto.codigo_barra || '-'}</TableCell>
+                  <TableCell className="font-mono text-sm">
+                    <div>{producto.codigo_barra || '-'}</div>
+                    {producto.codigo_proveedor && producto.codigo_proveedor !== producto.codigo_barra && (
+                      <div className="text-xs text-muted-foreground" title="Código del proveedor">Prov. {producto.codigo_proveedor}</div>
+                    )}
+                  </TableCell>
                   <TableCell>{producto.categoria_nombre || '-'}</TableCell>
                   <TableCell className="font-mono-data">{formatCurrency(producto.precio_costo || 0)}</TableCell>
                   <TableCell className="font-mono-data">{formatCurrency(producto.precio_venta)}</TableCell>
@@ -796,9 +971,13 @@ const Productos = () => {
                   </TableCell>
                   <TableCell>{producto.proveedor_nombre || '-'}</TableCell>
                   <TableCell>
-                    <Badge variant={producto.stock_total > 0 ? "secondary" : "destructive"}>
-                      {producto.stock_total}
-                    </Badge>
+                    {producto.es_servicio ? (
+                      <Badge variant="outline">Servicio</Badge>
+                    ) : (
+                      <Badge variant={producto.stock_total > 0 ? "secondary" : "destructive"}>
+                        {producto.stock_total}
+                      </Badge>
+                    )}
                   </TableCell>
                   <TableCell>
                     <div className="flex items-center gap-1">
@@ -820,6 +999,12 @@ const Productos = () => {
                           onClick={() => { setSelectedProductoId(producto.id); setSalidaDialogOpen(true); }}
                         >
                           <Minus className="h-5 w-5" strokeWidth={3} />
+                        </Button>
+                      )}
+                      {producto.codigo_barra && (
+                        <Button variant="ghost" size="icon" title="Imprimir etiquetas" data-testid={`etiqueta-${producto.id}`}
+                          onClick={() => setEtiquetas({ inicial: [{ producto, cantidad: Math.max(1, producto.stock_total || 1) }] })}>
+                          <Tag className="h-4 w-4" />
                         </Button>
                       )}
                       {userPermisos.includes('productos.editar') && (
@@ -927,15 +1112,16 @@ const Productos = () => {
             <DialogTitle>Imagen del Producto</DialogTitle>
           </DialogHeader>
           {selectedImage && (
-            <img 
-              src={selectedImage} 
-              alt="Producto" 
+            <img
+              src={selectedImage}
+              alt="Producto"
               className="w-full h-auto max-h-[70vh] object-contain rounded-lg"
             />
           )}
         </DialogContent>
       </Dialog>
 
+      <EtiquetasDialog open={!!etiquetas} inicial={etiquetas?.inicial || []} onClose={() => setEtiquetas(null)} />
       <EntradaStockDialog
         open={entradaDialogOpen}
         onOpenChange={setEntradaDialogOpen}

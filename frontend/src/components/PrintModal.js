@@ -64,6 +64,13 @@ const BoletaPrint = React.forwardRef(({ data }, ref) => {
         <span>Fecha: {data.fecha}</span>
         <span>Tipo Comprob: {data.estado === 'PENDIENTE' ? 'SOLO PRESUPUESTO' : data.tipo_pago}</span>
       </div>
+      {(data.vendedor || data.vencimiento) && (
+        <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+          <span>{data.vendedor ? `Vendedor: ${data.vendedor}` : ''}</span>
+          {data.vencimiento && <span>Vence: {data.vencimiento} ({data.dias_credito} dias)</span>}
+        </div>
+      )}
+      {data.regimen_turismo && <div>REGIMEN DE TURISMO - EXENTA</div>}
 
       <div style={{ borderTop: '1px dashed black', margin: '3px 0' }} />
 
@@ -82,7 +89,7 @@ const BoletaPrint = React.forwardRef(({ data }, ref) => {
       {data.items?.map((item, idx) => (
         <div key={idx} style={{ display: 'flex' }}>
           <span style={{ width: '7ch', textAlign: 'right', paddingRight: '1ch' }}>{item.cantidad?.toFixed(2)}</span>
-          <span style={{ flex: 1, overflow: 'hidden', whiteSpace: 'nowrap' }}>{item.descripcion}</span>
+          <span style={{ flex: 1, overflow: 'hidden', whiteSpace: 'nowrap' }}>{item.cajas ? `(${item.cajas} cj) ` : ''}{item.descripcion}</span>
           <span style={{ width: '4ch', textAlign: 'center' }}>{item.iva}</span>
           <span style={{ width: '10ch', textAlign: 'right' }}>{item.precio?.toLocaleString('es-PY')}</span>
           <span style={{ width: '11ch', textAlign: 'right' }}>{item.total?.toLocaleString('es-PY')}</span>
@@ -401,6 +408,20 @@ const PrintModal = ({ open, onOpenChange, ventaId, ventaEstado, onPrintComplete 
       return;
     }
 
+    // Factura preimpresa con timbrado: antes de imprimir se le da el número de la hoja siguiente del
+    // talonario (reimprimir no gasta otra). Si no se puede (timbrado vencido...), no se imprime.
+    if (tipoDocumento === 'FACTURA') {
+      try {
+        const previa = facturaData || await api(`/ventas/${ventaId}/factura`);
+        if (previa.timbrado && !previa.numero_asignado) {
+          await api(`/ventas/${ventaId}/factura/numerar`, { method: 'POST' });
+        }
+      } catch (e) {
+        toast.error(e.message || 'No se pudo numerar la factura');
+        return;
+      }
+    }
+
     await fetchPrintData();
 
     // Use a small delay to ensure data is loaded
@@ -522,7 +543,7 @@ const PrintModal = ({ open, onOpenChange, ventaId, ventaEstado, onPrintComplete 
         }
       }
     }, 500);
-  }, [tipoDocumento, ventaId, onOpenChange, onPrintComplete]);
+  }, [tipoDocumento, ventaId, onOpenChange, onPrintComplete, api, facturaData]);
 
   const handleSendWhatsApp = useCallback(async () => {
     if (!tipoDocumento) {
@@ -629,6 +650,14 @@ Gracias por su compra! 🙏
     }
   }, [open, ventaId]);
 
+  // Al elegir la factura: qué hoja del talonario va a usar (sin reservarla)
+  React.useEffect(() => {
+    if (open && ventaId && tipoDocumento === 'FACTURA' && !facturaData) {
+      api(`/ventas/${ventaId}/factura`).then(setFacturaData).catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, ventaId, tipoDocumento]);
+
   // Reset state when modal closes
   React.useEffect(() => {
     if (!open) {
@@ -732,6 +761,13 @@ Gracias por su compra! 🙏
                         ? 'Hoja preimpresa de la SET en la impresora matricial'
                         : 'Documento fiscal con desglose de IVA (requiere RUC)'}
                     </p>
+                    {tipoDocumento === 'FACTURA' && facturaData?.timbrado && (
+                      <p className="text-xs mt-1" data-testid="factura-hoja">
+                        {facturaData.numero_asignado ? 'Factura N.º ' : 'Va en la hoja N.º '}
+                        <span className="font-mono font-semibold">{facturaData.numero}</span>
+                        {!facturaData.numero_asignado && ' del talonario: revisá que coincida antes de imprimir'}
+                      </p>
+                    )}
                   </div>
                   {renderBotonFecha('FACTURA')}
                 </div>

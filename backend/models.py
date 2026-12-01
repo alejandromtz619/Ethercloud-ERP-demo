@@ -1,5 +1,6 @@
 from sqlalchemy import (
-    CheckConstraint, UniqueConstraint, Column, Integer, SmallInteger, String, Boolean, DateTime, Numeric, Text, ForeignKey, Enum, Date, Table, JSON
+    CheckConstraint, UniqueConstraint, Column, Integer, SmallInteger, String, Boolean, DateTime, Numeric, Text, ForeignKey, Enum, Date, Table, JSON,
+    Index, false, true
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -129,7 +130,7 @@ class Usuario(Base):
     empresa = relationship("Empresa", back_populates="usuarios")
     roles = relationship("UsuarioRol", back_populates="usuario")
     preferencias = relationship("PreferenciaUsuario", back_populates="usuario", uselist=False)
-    ventas = relationship("Venta", back_populates="usuario")
+    ventas = relationship("Venta", back_populates="usuario", foreign_keys="Venta.usuario_id")
     entregas = relationship("Entrega", back_populates="responsable")
 
 class Rol(Base):
@@ -173,9 +174,12 @@ class UsuarioRol(Base):
 
 class Cliente(Base):
     __tablename__ = "clientes"
+    # Número de cliente único por empresa (mismo nombre que el índice de la migración 0007)
+    __table_args__ = (Index("uq_clientes_numero", "empresa_id", "numero", unique=True),)
     
     id = Column(Integer, primary_key=True, index=True)
     empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False, index=True)
+    numero = Column(Integer, nullable=True)  # N.º de cliente (numeracion.py, tipo "cliente"); el código del sistema anterior
     nombre = Column(String(255), nullable=False)
     apellido = Column(String(255))
     ruc = Column(String(50))
@@ -193,6 +197,11 @@ class Cliente(Base):
     departamento = Column(SmallInteger, nullable=True)        # códigos de fiscal/catalogos.json
     distrito = Column(SmallInteger, nullable=True)
     ciudad = Column(Integer, nullable=True)
+    # Condiciones y datos de turista (migración 0007)
+    dias_credito = Column(Integer, nullable=False, default=0, server_default="0")  # plazo habitual de sus ventas a crédito
+    es_turista = Column(Boolean, nullable=False, default=False, server_default=false())
+    pais = Column(String(100), nullable=True)
+    pasaporte = Column(String(50), nullable=True)
     estado = Column(Boolean, default=True)
     creado_en = Column(DateTime(timezone=True), server_default=func.now())
     
@@ -211,6 +220,7 @@ class CreditoCliente(Base):
     monto_pendiente = Column(Numeric(15, 2), nullable=False)  # Lo que falta pagar
     descripcion = Column(Text)
     fecha_venta = Column(Date, default=func.current_date())
+    fecha_vencimiento = Column(Date, nullable=True)  # fecha_venta + días de crédito de la venta (sin plazo: NULL)
     pagado = Column(Boolean, default=False)
     creado_en = Column(DateTime(timezone=True), default=now_paraguay)
     
@@ -296,6 +306,8 @@ class Marca(Base):
 
 class Producto(Base):
     __tablename__ = "productos"
+    # Código interno único por empresa (varios NULL permitidos). Mismo nombre que el índice de la migración 0005.
+    __table_args__ = (Index("uq_productos_codigo_interno", "empresa_id", "codigo_interno", unique=True),)
     
     id = Column(Integer, primary_key=True, index=True)
     empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False, index=True)
@@ -317,6 +329,12 @@ class Producto(Base):
                       nullable=False, default=10, server_default="10")
     # Unidad de medida de SIFEN (fiscal/catalogos.json): 77 = unidad, 83 = kg, 89 = litro...
     unidad_medida = Column(SmallInteger, nullable=False, default=77, server_default="77")
+    # Comercio (migración 0005)
+    codigo_interno = Column(String(50), nullable=True)  # código propio de la tienda; el de barras es aparte
+    es_servicio = Column(Boolean, nullable=False, default=False, server_default=false())  # sin stock (honorarios...)
+    apto_regimen = Column(Boolean, nullable=False, default=True, server_default=true())  # régimen de turismo
+    unidades_por_caja = Column(Integer, nullable=False, default=1, server_default="1")
+    controla_serial = Column(Boolean, nullable=False, default=False, server_default=false())  # un serial por unidad
 
     empresa = relationship("Empresa", back_populates="productos")
     categoria = relationship("Categoria", back_populates="productos")
@@ -392,6 +410,9 @@ class MovimientoStock(Base):
 
 class Venta(Base):
     __tablename__ = "ventas"
+    # Números únicos por empresa (varios NULL permitidos). Mismos nombres que los índices de la migración 0006.
+    __table_args__ = (Index("uq_ventas_numero_nota", "empresa_id", "numero_nota", unique=True),
+                      Index("uq_ventas_numero_factura", "empresa_id", "numero_factura", unique=True))
     
     id = Column(Integer, primary_key=True, index=True)
     empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False, index=True)
@@ -412,11 +433,21 @@ class Venta(Base):
     # NULL = usar la fecha real de la venta.
     fecha_impresion_boleta = Column(Date, nullable=True)
     fecha_impresion_factura = Column(Date, nullable=True)
+    # Numeración (numeracion.py, migración 0006)
+    numero_nota = Column(Integer, nullable=True)        # nota de pedido, correlativa
+    numero_factura = Column(String(20), nullable=True)  # 001-001-0004984, al imprimir la factura preimpresa
+    timbrado = Column(String(8), nullable=True)         # el vigente cuando se numeró la factura
+    # Nota de pedido (migración 0007)
+    vendedor_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True, index=True)  # NULL = quien la cargó
+    dias_credito = Column(Integer, nullable=True)       # ventas a crédito: plazo (vencimiento del crédito)
+    regimen_turismo = Column(Boolean, nullable=False, default=False, server_default=false())  # turista: todo exento
+    pasaporte = Column(String(50), nullable=True)
+    pais = Column(String(100), nullable=True)
 
     empresa = relationship("Empresa", back_populates="ventas")
     cliente = relationship("Cliente", back_populates="ventas", foreign_keys=[cliente_id])
     representante = relationship("Cliente", foreign_keys=[representante_cliente_id])
-    usuario = relationship("Usuario", back_populates="ventas")
+    usuario = relationship("Usuario", back_populates="ventas", foreign_keys=[usuario_id])
     items = relationship("VentaItem", back_populates="venta", cascade="all, delete-orphan")
     factura = relationship("Factura", back_populates="venta", uselist=False)
     entrega = relationship("Entrega", back_populates="venta", uselist=False)
@@ -435,6 +466,8 @@ class VentaItem(Base):
     observaciones = Column(Text)
     # Tasa de IVA del producto al momento de la venta (si después cambia, la venta no)
     tasa_iva = Column(SmallInteger, nullable=False, default=10, server_default="10")
+    cajas = Column(Integer, nullable=True)  # cantidad en cajas (productos con unidades_por_caja > 1), sólo informativo
+    seriales = Column(JSON, nullable=True)  # números de serie elegidos (módulo seriales); se venden al confirmar
     
     venta = relationship("Venta", back_populates="items")
     producto = relationship("Producto", back_populates="venta_items")
@@ -793,4 +826,86 @@ class EventoFiscal(Base):
     mensaje = Column(Text, nullable=True)
     respuesta = Column(JSON, nullable=True)
     usuario_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+    creado_en = Column(DateTime(timezone=True), default=now_paraguay)
+
+
+# ==================== COMPRAS (módulo compras) ====================
+# La factura de un proveedor como documento: cada renglón hace una entrada de stock (la misma lógica que
+# POST /stock/entrada, con costo ponderado) y, a crédito, la factura entera queda como UNA deuda con el proveedor.
+
+class Compra(Base):
+    __tablename__ = "compras"
+    # La misma factura del mismo proveedor no se carga dos veces; el N.º interno no se repite.
+    __table_args__ = (Index("uq_compras_factura", "empresa_id", "proveedor_id", "factura_proveedor", unique=True),
+                      Index("uq_compras_numero", "empresa_id", "numero", unique=True))
+
+    id = Column(Integer, primary_key=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False, index=True)
+    numero = Column(Integer, nullable=False)                          # N.º interno (numeración "compra")
+    proveedor_id = Column(Integer, ForeignKey("proveedores.id"), nullable=False, index=True)
+    almacen_id = Column(Integer, ForeignKey("almacenes.id"), nullable=False)
+    factura_proveedor = Column(String(50), nullable=False)
+    timbrado = Column(String(20), nullable=True)
+    fecha = Column(Date, nullable=False, index=True)                  # la de la factura del proveedor
+    condicion = Column(String(10), nullable=False)                    # CONTADO | CREDITO
+    dias_credito = Column(Integer, nullable=True)
+    vencimiento = Column(Date, nullable=True)
+    total = Column(Numeric(15, 2), nullable=False)                    # total de la factura (lo que se le debe)
+    total_gastos = Column(Numeric(15, 2), nullable=False, default=0)  # flete, despacho: suben el costo, no la deuda
+    deuda_id = Column(Integer, ForeignKey("deudas_proveedores.id", ondelete="SET NULL"), nullable=True)
+    observaciones = Column(Text, nullable=True)
+    usuario_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+    creado_en = Column(DateTime(timezone=True), default=now_paraguay)
+
+    items = relationship("CompraItem", back_populates="compra", cascade="all, delete-orphan", order_by="CompraItem.id")
+    gastos = relationship("CompraGasto", back_populates="compra", cascade="all, delete-orphan", order_by="CompraGasto.id")
+
+
+class CompraItem(Base):
+    __tablename__ = "compra_items"
+
+    id = Column(Integer, primary_key=True)
+    compra_id = Column(Integer, ForeignKey("compras.id", ondelete="CASCADE"), nullable=False, index=True)
+    producto_id = Column(Integer, ForeignKey("productos.id"), nullable=False, index=True)
+    cantidad = Column(Integer, nullable=False)
+    cajas = Column(Integer, nullable=True)
+    costo_factura = Column(Numeric(15, 2), nullable=False)            # precio unitario de la factura
+    costo_unitario = Column(Numeric(15, 2), nullable=False)           # con los gastos prorrateados (entra al stock)
+    precio_venta = Column(Numeric(15, 2), nullable=True)              # el que quedó en el producto
+    subtotal = Column(Numeric(15, 2), nullable=False)                 # cantidad × costo_factura
+    movimiento_id = Column(Integer, ForeignKey("movimientos_stock.id"), nullable=True)
+
+    compra = relationship("Compra", back_populates="items")
+
+
+class CompraGasto(Base):
+    __tablename__ = "compra_gastos"
+
+    id = Column(Integer, primary_key=True)
+    compra_id = Column(Integer, ForeignKey("compras.id", ondelete="CASCADE"), nullable=False, index=True)
+    concepto = Column(String(100), nullable=False)
+    monto = Column(Numeric(15, 2), nullable=False)
+
+    compra = relationship("Compra", back_populates="gastos")
+
+
+# ==================== SERIALES (módulo seriales) ====================
+class ProductoSerial(Base):
+    """Una unidad con número de serie (productos con controla_serial). Entra con la compra o la entrada de stock
+    (DISPONIBLE), se vende al confirmar la venta que la eligió (VENDIDO) y vuelve si la venta se anula.
+    DEVUELTO: volvió con una nota de crédito sin reingresar al stock (etapa S8)."""
+    __tablename__ = "producto_seriales"
+    __table_args__ = (Index("uq_producto_seriales", "empresa_id", "producto_id", "serial", unique=True),)
+
+    id = Column(Integer, primary_key=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False, index=True)
+    producto_id = Column(Integer, ForeignKey("productos.id"), nullable=False, index=True)
+    serial = Column(String(100), nullable=False, index=True)
+    estado = Column(String(12), nullable=False, default="DISPONIBLE", index=True)  # DISPONIBLE | VENDIDO | DEVUELTO
+    compra_id = Column(Integer, ForeignKey("compras.id", ondelete="SET NULL"), nullable=True, index=True)
+    movimiento_id = Column(Integer, ForeignKey("movimientos_stock.id"), nullable=True)  # entrada de stock
+    venta_id = Column(Integer, ForeignKey("ventas.id"), nullable=True, index=True)
+    venta_item_id = Column(Integer, ForeignKey("venta_items.id"), nullable=True)
+    vendido_en = Column(Date, nullable=True)                                           # arranque de la garantía
+    usuario_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)            # quien lo cargó
     creado_en = Column(DateTime(timezone=True), default=now_paraguay)

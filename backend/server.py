@@ -4,6 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import Response, FileResponse, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy import select, func as func_sql, and_, or_, update, delete, text, extract, case, literal, type_coerce, Date, union_all, null
 from sqlalchemy.orm import selectinload
 from dotenv import load_dotenv
@@ -11,7 +12,8 @@ from pathlib import Path
 from datetime import datetime, timezone, timedelta, date
 from zoneinfo import ZoneInfo
 from decimal import Decimal, ROUND_HALF_UP
-from typing import List, Optional
+from typing import List, Literal, Optional
+from pydantic import BaseModel
 import os
 import logging
 import httpx
@@ -30,6 +32,7 @@ from concurrent.futures.process import BrokenProcessPool
 import socket
 import ipaddress
 import io
+import unicodedata
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
@@ -50,8 +53,11 @@ from integracion import (
 )
 from iva import desglose_iva, iva_total, liquidacion_impresa, validar_tasa
 import alta
+import numeracion
 import catalogo
 import configuracion
+import compras
+import seriales
 from fiscal import catalogos as catalogos_fiscales
 from fiscal.constructor import ruc_con_dv
 from fiscal.puerto import DocumentoInvalido
@@ -70,7 +76,7 @@ from models import (
     Vehiculo, TipoVehiculo, Entrega, EstadoEntrega,
     Factura, DocumentoElectronico, PreferenciaUsuario,
     DocumentoTemporal, TipoDocumento, Gasto,
-    FacturaGrupal, factura_grupal_ventas, AjusteSistema, IntentoLoginFallido, TokenServicio
+    FacturaGrupal, factura_grupal_ventas, AjusteSistema, IntentoLoginFallido, TokenServicio, CambioConfiguracion
 )
 from schemas import (
     EmpresaCreate, EmpresaUpdate, EmpresaResponse,
@@ -171,13 +177,66 @@ logger = logging.getLogger(__name__)
 # Módulos opcionales activos en esta instancia: MODULOS=fe,crm,crm_ia,crm_ads (fe = facturación
 # electrónica SIFEN). La misma imagen sirve a todos los clientes; el sistema muestra cada módulo
 # según esto (GET /api/sistema/modulos).
-MODULOS_DISPONIBLES = ("fe", "crm", "crm_ia", "crm_ads")
+# Los de comercio (compras, seriales, recibos, remisiones, importar) son para tiendas que trabajan
+# con documentos: compra con factura del proveedor, recibos, remisión, seriales e importar desde Excel.
+# turismo: ventas sin IVA a turistas extranjeros (régimen de turismo, comercios de frontera).
+MODULOS_DISPONIBLES = ("fe", "crm", "crm_ia", "crm_ads", "compras", "seriales", "recibos", "remisiones", "importar",
+                       "turismo")
 MODULOS_ACTIVOS = {m.strip().lower() for m in os.environ.get("MODULOS", "").split(",") if m.strip()}
 if MODULOS_ACTIVOS - set(MODULOS_DISPONIBLES):
     logger.warning(f"MODULOS tiene valores desconocidos: {sorted(MODULOS_ACTIVOS - set(MODULOS_DISPONIBLES))}")
 if MODULOS_ACTIVOS & {"crm_ia", "crm_ads"} and "crm" not in MODULOS_ACTIVOS:
     logger.warning("MODULOS: crm_ia y crm_ads necesitan crm; se ignoran sin él")
     MODULOS_ACTIVOS -= {"crm_ia", "crm_ads"}
+if "seriales" in MODULOS_ACTIVOS and "compras" not in MODULOS_ACTIVOS:
+    logger.warning("MODULOS: seriales sin compras: los seriales sólo se pueden cargar desde la entrada de stock")
+
+# Módulos de la base, que vienen prendidos: un cliente que no los usa los apaga con
+# MODULOS_OCULTOS=laboratorio,delivery,funcionarios,flota. Se van del menú y sus rutas responden 404.
+# Sin la variable, todo queda como siempre.
+MODULOS_OCULTABLES = ("laboratorio", "delivery", "funcionarios", "flota")
+MODULOS_OCULTOS = {m.strip().lower() for m in os.environ.get("MODULOS_OCULTOS", "").split(",") if m.strip()}
+if MODULOS_OCULTOS - set(MODULOS_OCULTABLES):
+    logger.warning(f"MODULOS_OCULTOS tiene valores desconocidos: {sorted(MODULOS_OCULTOS - set(MODULOS_OCULTABLES))}")
+if "flota" in MODULOS_OCULTOS and "delivery" not in MODULOS_OCULTOS:
+    logger.warning("MODULOS_OCULTOS: delivery usa los vehículos de flota; conviene ocultar los dos")
+# Rutas de la API (sin /api) de cada módulo ocultable
+RUTAS_DE_MODULO = {
+    "laboratorio": ("/materias-laboratorio",),
+    "delivery": ("/entregas",),
+    "funcionarios": ("/funcionarios", "/ciclos-salario"),
+    "flota": ("/vehiculos",),
+}
+
+# Rutas de la API (sin /api) de los módulos opcionales (MODULOS): sin el módulo responden 404
+RUTAS_DE_MODULO_OPCIONAL = {
+    "compras": ("/compras",),
+    "seriales": ("/seriales",),
+}
+
+def seriales_activo() -> bool:
+    """Con el módulo seriales, los productos con controla_serial exigen un serial por unidad al entrar y al vender."""
+    return "seriales" in MODULOS_ACTIVOS
+
+def modulo_apagado_de_ruta(ruta: str):
+    """El módulo (ocultado, u opcional no activado) al que pertenece la ruta (sin /api), o None."""
+    for modulo, prefijos in RUTAS_DE_MODULO_OPCIONAL.items():
+        if modulo not in MODULOS_ACTIVOS and any(ruta == p or ruta.startswith(p + "/") for p in prefijos):
+            return modulo
+    return modulo_oculto_de_ruta(ruta)
+
+def modulo_oculto_de_ruta(ruta: str):
+    """El módulo ocultado al que pertenece la ruta (sin /api), o None."""
+    for modulo in MODULOS_OCULTOS:
+        if any(ruta == p or ruta.startswith(p + "/") for p in RUTAS_DE_MODULO.get(modulo, ())):
+            return modulo
+    return None
+
+def estado_de_modulos() -> dict:
+    """Todos los módulos con True/False: los opcionales según MODULOS, los de la base según MODULOS_OCULTOS."""
+    estado = {m: m in MODULOS_ACTIVOS for m in MODULOS_DISPONIBLES}
+    estado.update({m: m not in MODULOS_OCULTOS for m in MODULOS_OCULTABLES})
+    return estado
 
 JWT_SECRET = os.environ.get('JWT_SECRET', '').strip()
 if JWT_SECRET in JWT_SECRETS_INSEGUROS:
@@ -216,8 +275,12 @@ app.add_middleware(
     expose_headers=["*"]
 )
 
-# Mount static files for uploads
-app.mount("/uploads", StaticFiles(directory=str(ROOT_DIR / 'uploads')), name="uploads")
+# Archivos subidos (imágenes de productos). En /uploads para instancias viejas con el backend en
+# otro dominio, y en /api/uploads para las de un solo dominio: ahí el proxy (Coolify) sólo manda
+# /api al backend, y /uploads caería en el frontend (ver frontend/src/lib/imagenes.js).
+_archivos_subidos = StaticFiles(directory=str(ROOT_DIR / 'uploads'))
+app.mount("/api/uploads", _archivos_subidos, name="uploads_api")
+app.mount("/uploads", _archivos_subidos, name="uploads")
 
 # Rutas sin token. Sólo lo imprescindible: salud, login, la marca de la empresa para la
 # pantalla de login y los enlaces públicos de documentos (llevan su propio token).
@@ -378,9 +441,16 @@ async def verificar_permiso_de_ruta(
         raise HTTPException(status_code=403, detail="No tiene permisos para realizar esta acción")
     return usuario
 
+async def verificar_modulo_de_ruta(request: Request) -> None:
+    """Las rutas de un módulo ocultado (MODULOS_OCULTOS) o de uno opcional que la instancia no tiene (MODULOS)
+    responden 404, como si no existieran. Va antes que el token: tampoco se anuncia que la ruta existe."""
+    ruta = request.scope.get("route")
+    if ruta and modulo_apagado_de_ruta(ruta.path[len("/api"):]):
+        raise HTTPException(status_code=404, detail="Not Found")
+
 # Todas las rutas de este router exigen un token válido y el permiso de la ruta. Una ruta nueva
 # queda protegida aunque se olvide declararlo; las públicas van en public_router.
-api_router = APIRouter(prefix="/api", dependencies=[Depends(verificar_permiso_de_ruta)])
+api_router = APIRouter(prefix="/api", dependencies=[Depends(verificar_modulo_de_ruta), Depends(verificar_permiso_de_ruta)])
 
 # ==================== LÍMITE DE INTENTOS DE LOGIN ====================
 class LimitadorIntentos:
@@ -465,7 +535,8 @@ async def health():
 # ==================== EMPRESA ====================
 @public_router.get("/empresas/{empresa_id}/publico")
 async def obtener_empresa_publico(empresa_id: int, db: AsyncSession = Depends(get_db)):
-    """Nombre y logo para la pantalla de login (sin token). No expone otros datos."""
+    """Nombre, logo y apariencia (colores, cómo se llama la categoría) para el login y el resto de la web
+    (sin token). No expone otros datos."""
     result = await db.execute(
         select(Empresa.id, Empresa.nombre, Empresa.logo_url)
         .where(Empresa.id == empresa_id, Empresa.estado == True)
@@ -473,7 +544,8 @@ async def obtener_empresa_publico(empresa_id: int, db: AsyncSession = Depends(ge
     row = result.first()
     if not row:
         raise HTTPException(status_code=404, detail="Empresa no encontrada")
-    return {"id": row.id, "nombre": row.nombre, "logo_url": row.logo_url}
+    apariencia = {c.split(".", 1)[1]: await configuracion.obtener(c) for c in configuracion.CLAVES_PUBLICAS}
+    return {"id": row.id, "nombre": row.nombre, "logo_url": row.logo_url, "apariencia": apariencia}
 
 @api_router.post("/empresas", response_model=EmpresaResponse,
                  dependencies=[Depends(requiere_permiso("sistema.configurar"))])
@@ -825,11 +897,31 @@ async def crear_cliente(data: ClienteCreate, db: AsyncSession = Depends(get_db),
         catalogos_fiscales.validar_datos_cliente(data.model_dump())
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
-    cliente = Cliente(**data.model_dump())
+    datos = data.model_dump()
+    datos.update(pais=_texto_o_none(data.pais), pasaporte=_texto_o_none(data.pasaporte))
+    # N.º de cliente: el que se cargó (el código del sistema anterior) o el siguiente
+    if data.numero:
+        await _validar_numero_cliente(db, data.empresa_id, data.numero)
+        await numeracion.avanzar_hasta(db, data.empresa_id, "cliente", data.numero)
+    else:
+        datos["numero"] = (await numeracion.siguiente(db, data.empresa_id, "cliente"))["numero"]
+    cliente = Cliente(**datos)
     db.add(cliente)
     await db.commit()
     await db.refresh(cliente)
     return cliente
+
+async def _validar_numero_cliente(db: AsyncSession, empresa_id: int, numero: int, cliente_id: Optional[int] = None):
+    otro = await db.scalar(select(Cliente.id).where(Cliente.empresa_id == empresa_id, Cliente.numero == numero,
+                                                    Cliente.id != (cliente_id or 0)))
+    if otro:
+        raise HTTPException(status_code=409, detail=f"Ya hay un cliente con el número {numero}")
+
+async def _clientes_usado(db: AsyncSession, empresa_id: int, prefijo: str) -> int:
+    return await db.scalar(select(func_sql.max(Cliente.numero)).where(Cliente.empresa_id == empresa_id)) or 0
+
+numeracion.registrar_tipo(numeracion.TipoDocumento("cliente", "N.º de cliente", numeracion.INTERNO, 102,
+                                                   usado=_clientes_usado))
 
 @api_router.get("/clientes", response_model=List[ClienteResponse])
 async def listar_clientes(empresa_id: int, db: AsyncSession = Depends(get_db)):
@@ -846,25 +938,25 @@ async def buscar_clientes(
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db)
 ):
-    """Búsqueda paginada de clientes activos: q "contiene" en nombre, apellido, RUC, cédula
-    o teléfono, o ID exacto si es un número. Ordenados por nombre."""
+    """Búsqueda paginada de clientes activos: q "contiene" en nombre, apellido, RUC, cédula, pasaporte
+    o teléfono, o ID o N.º de cliente exacto si es un número. Ordenados por nombre."""
     filtros = [Cliente.empresa_id == empresa_id, Cliente.estado == True]
     texto = (q or '').strip()
     id_buscado = int(texto) if texto.isdigit() and int(texto) < 2**31 else None
     if texto:
         patron = _patron_contiene(texto)
         coincide = [campo.ilike(patron, escape='\\') for campo in
-                    (Cliente.nombre, Cliente.apellido, Cliente.ruc, Cliente.cedula, Cliente.telefono)]
+                    (Cliente.nombre, Cliente.apellido, Cliente.ruc, Cliente.cedula, Cliente.telefono, Cliente.pasaporte)]
         # "Juan Pérez": también nombre + apellido juntos
         coincide.append((Cliente.nombre + ' ' + func_sql.coalesce(Cliente.apellido, '')).ilike(patron, escape='\\'))
         if id_buscado is not None:
-            coincide.append(Cliente.id == id_buscado)
+            coincide += [Cliente.id == id_buscado, Cliente.numero == id_buscado]
         filtros.append(or_(*coincide))
 
     total = await db.scalar(select(func_sql.count(Cliente.id)).where(*filtros))
     orden = [Cliente.nombre, Cliente.apellido, Cliente.id]
     if id_buscado is not None:
-        orden.insert(0, case((Cliente.id == id_buscado, 0), else_=1))
+        orden.insert(0, case((Cliente.numero == id_buscado, 0), (Cliente.id == id_buscado, 1), else_=2))
     result = await db.execute(select(Cliente).where(*filtros).order_by(*orden).limit(limit).offset(offset))
     return ClientePagina(
         items=[ClienteResponse.model_validate(c) for c in result.scalars().all()],
@@ -917,6 +1009,30 @@ async def actualizar_cliente(cliente_id: int, data: dict, db: AsyncSession = Dep
             )
             if existing.scalar_one_or_none():
                 raise HTTPException(status_code=409, detail=f"Ya existe un cliente registrado con la cédula {cedula}")
+
+    # N.º de cliente (no se puede dejar vacío), plazo de crédito y datos de turista
+    if data.get("numero") in (None, ""):
+        data.pop("numero", None)
+    else:
+        try:
+            data["numero"] = int(data["numero"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="El número de cliente debe ser un número")
+        if not 1 <= data["numero"] <= 9_999_999:
+            raise HTTPException(status_code=422, detail="El número de cliente debe estar entre 1 y 9.999.999")
+        if data["numero"] != cliente.numero:
+            await _validar_numero_cliente(db, cliente.empresa_id, data["numero"], cliente_id)
+            await numeracion.avanzar_hasta(db, cliente.empresa_id, "cliente", data["numero"])
+    if "dias_credito" in data:
+        try:
+            data["dias_credito"] = int(data["dias_credito"] or 0)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="Los días de crédito deben ser un número")
+        if not 0 <= data["dias_credito"] <= 365:
+            raise HTTPException(status_code=422, detail="Los días de crédito van de 0 a 365")
+    for campo in ("pais", "pasaporte"):
+        if campo in data:
+            data[campo] = _texto_o_none(data[campo])
 
     # Datos de factura electrónica: vacío = sin cargar; el domicilio se valida completo (lo nuevo + lo que ya tenía)
     fiscales = ("tipo_contribuyente", "tipo_operacion", "numero_casa", "departamento", "distrito", "ciudad")
@@ -1044,6 +1160,7 @@ async def listar_creditos_cliente(cliente_id: int, solo_pendientes: bool = False
             "monto_pendiente": float(credito.monto_pendiente),
             "descripcion": credito.descripcion,
             "fecha_venta": credito.fecha_venta.isoformat() if credito.fecha_venta else None,
+            "fecha_vencimiento": credito.fecha_vencimiento.isoformat() if credito.fecha_vencimiento else None,
             "pagado": credito.pagado,
             "creado_en": credito.creado_en.isoformat() if credito.creado_en else None,
             "pagos": [
@@ -1523,6 +1640,10 @@ async def actualizar_marca(marca_id: int, data: dict, db: AsyncSession = Depends
 @api_router.post("/productos", response_model=ProductoResponse)
 async def crear_producto(data: ProductoCreate, db: AsyncSession = Depends(get_db)):
     dump = data.model_dump()
+    codigo_proveedor = _texto_o_none(dump.pop('codigo_proveedor', None))
+    dump['codigo_interno'] = _texto_o_none(dump.get('codigo_interno'))
+    await _validar_codigo_interno(db, dump['empresa_id'], dump['codigo_interno'])
+    _validar_tipo_producto(dump['es_servicio'], dump['controla_serial'])
     # Convert empty strings to NULL for unique-constrained fields
     if not dump.get('codigo_barra') or not str(dump['codigo_barra']).strip():
         dump['codigo_barra'] = None
@@ -1543,9 +1664,139 @@ async def crear_producto(data: ProductoCreate, db: AsyncSession = Depends(get_db
         raise HTTPException(status_code=422, detail="Unidad de medida inexistente")
     producto = Producto(**dump)
     db.add(producto)
+    await db.flush()
+    if codigo_proveedor:
+        await _guardar_codigo_proveedor(db, producto, codigo_proveedor)
     await db.commit()
     await db.refresh(producto)
-    return producto
+    return await _producto_respuesta(db, producto)
+
+# ---------- Comercio: código interno, código del proveedor, servicios, códigos generados ----------
+def _texto_o_none(valor) -> Optional[str]:
+    v = str(valor).strip() if valor is not None else ""
+    return v or None
+
+async def _validar_codigo_interno(db: AsyncSession, empresa_id: int, codigo: Optional[str], excluir_id: Optional[int] = None):
+    if not codigo:
+        return
+    q = select(Producto.id).where(Producto.empresa_id == empresa_id, Producto.codigo_interno == codigo)
+    if excluir_id:
+        q = q.where(Producto.id != excluir_id)
+    if await db.scalar(q.limit(1)):
+        raise HTTPException(status_code=400, detail="Código interno ya existe")
+
+def _validar_tipo_producto(es_servicio: bool, controla_serial: bool):
+    if es_servicio and controla_serial:
+        raise HTTPException(status_code=422, detail="Un servicio no lleva stock ni seriales")
+
+def _sku_proveedor_principal():
+    """Código del producto para su proveedor principal (proveedor_productos.sku), como columna de un SELECT."""
+    return (select(ProveedorProducto.sku)
+            .where(ProveedorProducto.producto_id == Producto.id, ProveedorProducto.proveedor_id == Producto.proveedor_id)
+            .order_by(ProveedorProducto.id).limit(1).correlate(Producto).scalar_subquery())
+
+async def _codigo_proveedor(db: AsyncSession, producto: Producto) -> Optional[str]:
+    if not producto.proveedor_id:
+        return None
+    return await db.scalar(select(ProveedorProducto.sku).where(
+        ProveedorProducto.producto_id == producto.id, ProveedorProducto.proveedor_id == producto.proveedor_id)
+        .order_by(ProveedorProducto.id).limit(1))
+
+async def _guardar_codigo_proveedor(db: AsyncSession, producto: Producto, codigo: Optional[str]):
+    """El código del proveedor principal va en su vínculo proveedor-producto (el mismo que muestra
+    Proveedores); si no hay vínculo, se crea."""
+    if not producto.proveedor_id:
+        if codigo:
+            raise HTTPException(status_code=400, detail="Para cargar el código del proveedor, elegí el proveedor del producto")
+        return
+    vinculo = await db.scalar(select(ProveedorProducto).where(
+        ProveedorProducto.producto_id == producto.id, ProveedorProducto.proveedor_id == producto.proveedor_id)
+        .order_by(ProveedorProducto.id).limit(1))
+    if vinculo:
+        vinculo.sku = codigo
+    elif codigo:
+        db.add(ProveedorProducto(proveedor_id=producto.proveedor_id, producto_id=producto.id, sku=codigo,
+                                 costo=producto.precio_costo))
+
+async def _producto_respuesta(db: AsyncSession, producto: Producto) -> ProductoResponse:
+    respuesta = ProductoResponse.model_validate(producto)
+    respuesta.codigo_proveedor = await _codigo_proveedor(db, producto)
+    return respuesta
+
+async def _es_servicio(db: AsyncSession, producto_id: int) -> bool:
+    """Los servicios (honorarios, mano de obra) se venden sin stock."""
+    return bool(await db.scalar(select(Producto.es_servicio).where(Producto.id == producto_id)))
+
+def _ean13(base12: str) -> str:
+    suma = sum(int(d) * (3 if i % 2 else 1) for i, d in enumerate(base12))
+    return base12 + str((10 - suma % 10) % 10)
+
+async def _siguiente_de_contador(db: AsyncSession, clave: str) -> int:
+    """Contador en ajustes_sistema, con la fila bloqueada hasta el commit: dos personas a la vez no
+    reciben el mismo número."""
+    fila = await db.scalar(select(AjusteSistema).where(AjusteSistema.clave == clave).with_for_update())
+    if fila is None:
+        try:
+            async with db.begin_nested():
+                db.add(AjusteSistema(clave=clave, valor={"ultimo": 0}))
+        except IntegrityError:  # otro proceso la creó recién: se usa esa
+            pass
+        fila = await db.scalar(select(AjusteSistema).where(AjusteSistema.clave == clave).with_for_update())
+    numero = int((fila.valor or {}).get("ultimo", 0)) + 1
+    fila.valor = {"ultimo": numero}
+    await db.flush()
+    return numero
+
+async def _codigo_en_uso(db: AsyncSession, empresa_id: int, codigo: str) -> bool:
+    return bool(await db.scalar(select(Producto.id).where(
+        or_(Producto.codigo_barra == codigo, and_(Producto.empresa_id == empresa_id, Producto.codigo_interno == codigo))).limit(1)))
+
+@api_router.get("/productos/generar-codigo")
+async def generar_codigo_producto(empresa_id: int, tipo: Literal["ean13", "sector"] = "ean13",
+                                  categoria_id: Optional[int] = None, db: AsyncSession = Depends(get_db)):
+    """Un código nuevo que no usa ningún producto.
+    - ean13: EAN-13 de circulación interna (prefijo 20), para las etiquetas con código de barras.
+    - sector: dos letras de la categoría + 4 dígitos (BI0007), para el código interno."""
+    if tipo == "sector":
+        categoria = await db.get(Categoria, categoria_id) if categoria_id else None
+        if not categoria or categoria.empresa_id != empresa_id:
+            raise HTTPException(status_code=400, detail="Elegí la categoría del producto para generar el código")
+        letras = "".join(c for c in unicodedata.normalize("NFD", categoria.nombre) if c.isascii() and c.isalpha())
+        prefijo = (letras[:2] or "PR").upper()
+        while True:
+            codigo = f"{prefijo}{await _siguiente_de_contador(db, f'contador.codigo_sector.{categoria.id}'):04d}"
+            if not await _codigo_en_uso(db, empresa_id, codigo):
+                break
+    else:
+        while True:
+            codigo = _ean13("20" + f"{await _siguiente_de_contador(db, 'contador.ean_interno'):010d}")
+            if not await _codigo_en_uso(db, empresa_id, codigo):
+                break
+    await db.commit()
+    return {"codigo": codigo, "tipo": tipo}
+
+@api_router.get("/productos/resumen-stock")
+async def resumen_stock_productos(empresa_id: int, db: AsyncSession = Depends(get_db)):
+    """Stock valorizado de los productos activos (sin servicios): al costo y a precio de venta."""
+    stock_sq = (select(StockActual.producto_id.label("producto_id"),
+                       func_sql.coalesce(func_sql.sum(StockActual.cantidad), 0).label("cantidad"))
+                .group_by(StockActual.producto_id).subquery())
+    cantidad = func_sql.coalesce(stock_sq.c.cantidad, 0)
+    hay = cantidad > 0
+    fila = (await db.execute(
+        select(func_sql.count(Producto.id),
+               func_sql.coalesce(func_sql.sum(case((hay, cantidad), else_=0)), 0),
+               func_sql.coalesce(func_sql.sum(case((hay, cantidad * func_sql.coalesce(Producto.precio_costo, 0)), else_=0)), 0),
+               func_sql.coalesce(func_sql.sum(case((hay, cantidad * Producto.precio_venta), else_=0)), 0),
+               func_sql.coalesce(func_sql.sum(case((hay, 0), else_=1)), 0),
+               func_sql.coalesce(func_sql.sum(case((and_(hay, cantidad < func_sql.coalesce(Producto.stock_minimo, 0)), 1), else_=0)), 0))
+        .select_from(Producto).outerjoin(stock_sq, stock_sq.c.producto_id == Producto.id)
+        .where(Producto.empresa_id == empresa_id, Producto.activo == True, Producto.es_servicio == False))).one()
+    productos, unidades, valor_costo, valor_venta, sin_stock, bajo_minimo = fila
+    valor_costo, valor_venta = Decimal(str(valor_costo)), Decimal(str(valor_venta))
+    return {"productos": productos, "unidades": int(unidades), "valor_costo": valor_costo, "valor_venta": valor_venta,
+            "margen_promedio": float((valor_venta - valor_costo) / valor_costo) if valor_costo else 0.0,
+            "sin_stock": int(sin_stock), "bajo_minimo": int(bajo_minimo)}
 
 @api_router.get("/productos/verificar-codigo-barra", response_model=Optional[ProductoCodigoBarraConflicto])
 async def verificar_codigo_barra(
@@ -1618,6 +1869,7 @@ def _select_productos_con_stock():
             Marca.nombre,
             Proveedor.nombre,
             func_sql.coalesce(stock_sq.c.stock_total, 0),
+            _sku_proveedor_principal(),
         )
         .outerjoin(Categoria, Producto.categoria_id == Categoria.id)
         .outerjoin(Marca, Producto.marca_id == Marca.id)
@@ -1625,8 +1877,10 @@ def _select_productos_con_stock():
         .outerjoin(stock_sq, stock_sq.c.producto_id == Producto.id)
     )
 
-def _producto_con_stock(producto, categoria_nombre, marca_nombre, proveedor_nombre, stock_total) -> ProductoConStock:
+def _producto_con_stock(producto, categoria_nombre, marca_nombre, proveedor_nombre, stock_total,
+                        codigo_proveedor=None) -> ProductoConStock:
     prod = ProductoConStock.model_validate(producto)
+    prod.codigo_proveedor = codigo_proveedor
     prod.stock_total = int(stock_total or 0)
     prod.categoria_nombre = categoria_nombre
     prod.marca_nombre = marca_nombre
@@ -1637,6 +1891,12 @@ def _patron_contiene(valor: str) -> str:
     """Patrón LIKE para "contiene", con % y _ del usuario tomados literalmente (escape '\\')."""
     v = valor.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
     return f"%{v}%"
+
+def _coincide_codigo(patron: str) -> list:
+    """Condiciones para buscar por código: de barras, interno o el de algún proveedor."""
+    return [Producto.codigo_barra.ilike(patron, escape='\\'),
+            Producto.codigo_interno.ilike(patron, escape='\\'),
+            Producto.id.in_(select(ProveedorProducto.producto_id).where(ProveedorProducto.sku.ilike(patron, escape='\\')))]
 
 @api_router.get("/productos", response_model=List[ProductoConStock])
 async def listar_productos(empresa_id: int, db: AsyncSession = Depends(get_db)):
@@ -1670,7 +1930,7 @@ async def buscar_productos(
     if texto:
         patron = _patron_contiene(texto)
         coincide = [Producto.nombre.ilike(patron, escape='\\'),
-                    Producto.codigo_barra.ilike(patron, escape='\\')]
+                    *_coincide_codigo(patron)]
         if id_buscado is not None:
             coincide.append(Producto.id == id_buscado)
         filtros.append(or_(*coincide))
@@ -1679,7 +1939,7 @@ async def buscar_productos(
     if producto_id is not None:
         filtros.append(Producto.id == producto_id)
     if codigo and codigo.strip():
-        filtros.append(Producto.codigo_barra.ilike(_patron_contiene(codigo), escape='\\'))
+        filtros.append(or_(*_coincide_codigo(_patron_contiene(codigo))))
     if marca and marca.strip():
         filtros.append(Marca.nombre.ilike(_patron_contiene(marca), escape='\\'))
     if categoria and categoria.strip():
@@ -1696,6 +1956,7 @@ async def buscar_productos(
         relevancia = case(
             (Producto.id == (id_buscado if id_buscado is not None else -1), 0),
             (Producto.codigo_barra == texto, 0),
+            (Producto.codigo_interno == texto, 0),
             (Producto.nombre.ilike(f"{_patron_contiene(texto)[1:]}", escape='\\'), 1),
             else_=2,
         )
@@ -1735,6 +1996,7 @@ async def obtener_producto(producto_id: int, db: AsyncSession = Depends(get_db))
     prod_dict['categoria_nombre'] = categoria.nombre if categoria else None
     prod_dict['marca_nombre'] = marca.nombre if marca else None
     prod_dict['proveedor_nombre'] = proveedor.nombre if proveedor else None
+    prod_dict['codigo_proveedor'] = await _codigo_proveedor(db, producto)
     return ProductoConStock(**prod_dict)
 
 @api_router.get("/productos/codigo/{codigo_barra}", response_model=ProductoConStock)
@@ -1744,12 +2006,27 @@ async def buscar_producto_por_codigo(codigo_barra: str, db: AsyncSession = Depen
         .outerjoin(Categoria, Producto.categoria_id == Categoria.id)
         .outerjoin(Marca, Producto.marca_id == Marca.id)
         .outerjoin(Proveedor, Producto.proveedor_id == Proveedor.id)
-        .where(Producto.codigo_barra == codigo_barra)
+        # el lector puede leer el código de barras o la etiqueta con el código interno
+        .where(or_(Producto.codigo_barra == codigo_barra, Producto.codigo_interno == codigo_barra))
+        .order_by(case((Producto.codigo_barra == codigo_barra, 0), else_=1), Producto.activo.desc())
+        .limit(1)
     )
     row = result.first()
+    serial_escaneado = None
+    if not row and seriales_activo():
+        # el lector leyó el serial de la caja: el producto de ese serial, que viene ya elegido en el renglón
+        unidad = await seriales.disponible_por_serial(db, codigo_barra)
+        if unidad:
+            serial_escaneado = unidad.serial
+            row = (await db.execute(
+                select(Producto, Categoria, Marca, Proveedor)
+                .outerjoin(Categoria, Producto.categoria_id == Categoria.id)
+                .outerjoin(Marca, Producto.marca_id == Marca.id)
+                .outerjoin(Proveedor, Producto.proveedor_id == Proveedor.id)
+                .where(Producto.id == unidad.producto_id))).first()
     if not row:
         raise HTTPException(status_code=404, detail="Producto no encontrado")
-    
+
     producto, categoria, marca, proveedor = row
     stock_result = await db.execute(
         select(func_sql.coalesce(func_sql.sum(StockActual.cantidad), 0))
@@ -1762,6 +2039,8 @@ async def buscar_producto_por_codigo(codigo_barra: str, db: AsyncSession = Depen
     prod_dict['categoria_nombre'] = categoria.nombre if categoria else None
     prod_dict['marca_nombre'] = marca.nombre if marca else None
     prod_dict['proveedor_nombre'] = proveedor.nombre if proveedor else None
+    prod_dict['codigo_proveedor'] = await _codigo_proveedor(db, producto)
+    prod_dict['serial_escaneado'] = serial_escaneado
     return ProductoConStock(**prod_dict)
 
 @api_router.put("/productos/{producto_id}", response_model=ProductoResponse)
@@ -1773,6 +2052,29 @@ async def actualizar_producto(producto_id: int, data: dict, db: AsyncSession = D
         raise HTTPException(status_code=404, detail="Producto no encontrado")
     precios_cambian = any(c in data and data[c] not in (None, "") and Decimal(str(data[c])) != Decimal(str(getattr(producto, c) or 0))
                           for c in ("precio_venta", "precio_costo"))
+    # Comercio: código interno único, código del proveedor (va al vínculo), servicio / seriales / cajas
+    sin_cambio = object()
+    codigo_proveedor = data.pop('codigo_proveedor', sin_cambio)
+    if 'codigo_interno' in data:
+        data['codigo_interno'] = _texto_o_none(data['codigo_interno'])
+        await _validar_codigo_interno(db, producto.empresa_id, data['codigo_interno'], excluir_id=producto.id)
+    for marca_bool in ('es_servicio', 'apto_regimen', 'controla_serial'):
+        if marca_bool in data and not isinstance(data[marca_bool], bool):
+            raise HTTPException(status_code=422, detail=f"{marca_bool} debe ser true o false")
+    if 'unidades_por_caja' in data:
+        try:
+            valor = data['unidades_por_caja']
+            data['unidades_por_caja'] = 1 if valor in (None, "") else int(valor)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="Unidades por caja debe ser un número entero")
+        if not 1 <= data['unidades_por_caja'] <= 100000:
+            raise HTTPException(status_code=422, detail="Unidades por caja debe estar entre 1 y 100.000")
+    _validar_tipo_producto(data.get('es_servicio', producto.es_servicio), data.get('controla_serial', producto.controla_serial))
+    if data.get('es_servicio') and not producto.es_servicio:
+        en_stock = await db.scalar(select(func_sql.coalesce(func_sql.sum(StockActual.cantidad), 0))
+                                   .where(StockActual.producto_id == producto.id)) or 0
+        if en_stock > 0:
+            raise HTTPException(status_code=400, detail=f"Tiene {en_stock} en stock: dalo de baja antes de pasarlo a servicio")
     if precios_cambian:
         await exigir_permiso(db, usuario, "productos.modificar_precio", "No tiene permiso para cambiar precios de productos")
     
@@ -1803,10 +2105,12 @@ async def actualizar_producto(producto_id: int, data: dict, db: AsyncSession = D
             elif key == 'unidad_medida' and not catalogos_fiscales.unidad_valida(value):
                 raise HTTPException(status_code=422, detail="Unidad de medida inexistente")
             setattr(producto, key, value)
+    if codigo_proveedor is not sin_cambio:
+        await _guardar_codigo_proveedor(db, producto, _texto_o_none(codigo_proveedor))
     
     await db.commit()
     await db.refresh(producto)
-    return producto
+    return await _producto_respuesta(db, producto)
 
 @api_router.delete("/productos/{producto_id}")
 async def eliminar_producto(producto_id: int, db: AsyncSession = Depends(get_db)):
@@ -2228,7 +2532,7 @@ async def buscar_stock(
     if producto_id is not None:
         filtros.append(StockActual.producto_id == producto_id)
     if codigo and codigo.strip():
-        filtros.append(Producto.codigo_barra.ilike(_patron_contiene(codigo), escape='\\'))
+        filtros.append(or_(*_coincide_codigo(_patron_contiene(codigo))))
 
     total = await db.scalar(
         select(func_sql.count(StockActual.id))
@@ -2332,57 +2636,82 @@ async def _recalculate_precio_costo_fifo(db: AsyncSession, producto_id: int):
         producto_obj.precio_costo = new_costo
 
 
-@api_router.post("/stock/entrada")
-async def entrada_stock(data: MovimientoStockCreate, db: AsyncSession = Depends(get_db)):
+async def registrar_entrada_stock(db: AsyncSession, *, producto_id: int, almacen_id: int, cantidad: int,
+                                  costo_unitario=None, costo_ponderado=None, proveedor_id=None, precio_venta=None,
+                                  condicion_pago=None, fecha_limite_pago=None, notas=None, referencia_tipo=None,
+                                  referencia_id=None) -> MovimientoStock:
+    """Entrada de stock: suma al almacén, actualiza costo (el ponderado si viene, si no el real), proveedor y
+    precio de venta del producto, y deja el movimiento como lote FIFO. La usan POST /stock/entrada y las
+    compras (compras.py). No crea deudas ni hace commit."""
     result = await db.execute(
         select(StockActual).where(
-            StockActual.producto_id == data.producto_id,
-            StockActual.almacen_id == data.almacen_id
+            StockActual.producto_id == producto_id,
+            StockActual.almacen_id == almacen_id
         )
     )
     stock = result.scalar_one_or_none()
-    
+
     if stock:
-        stock.cantidad += data.cantidad
+        stock.cantidad += cantidad
     else:
         stock = StockActual(
-            producto_id=data.producto_id,
-            almacen_id=data.almacen_id,
-            cantidad=data.cantidad
+            producto_id=producto_id,
+            almacen_id=almacen_id,
+            cantidad=cantidad
         )
         db.add(stock)
-    
+
     # Actualizar precio_costo y/o proveedor del producto si se proporcionan
-    if data.costo_unitario is not None or data.costo_ponderado is not None or data.proveedor_id is not None or data.precio_venta is not None:
-        prod_result = await db.execute(select(Producto).where(Producto.id == data.producto_id))
-        producto_obj = prod_result.scalar_one_or_none()
+    if costo_unitario is not None or costo_ponderado is not None or proveedor_id is not None or precio_venta is not None:
+        producto_obj = await db.get(Producto, producto_id)
         if producto_obj:
-            # Use CPP if provided, otherwise fall back to real unit cost
-            costo_para_producto = data.costo_ponderado if data.costo_ponderado is not None else data.costo_unitario
+            # El CPP si viene; si no, el costo real de esta entrada
+            costo_para_producto = costo_ponderado if costo_ponderado is not None else costo_unitario
             if costo_para_producto is not None:
                 producto_obj.precio_costo = costo_para_producto
-            if data.proveedor_id is not None:
-                producto_obj.proveedor_id = data.proveedor_id
-            if data.precio_venta is not None:
-                producto_obj.precio_venta = data.precio_venta
+            if proveedor_id is not None:
+                producto_obj.proveedor_id = proveedor_id
+            if precio_venta is not None:
+                producto_obj.precio_venta = precio_venta
 
     movimiento = MovimientoStock(
-        producto_id=data.producto_id,
-        almacen_id=data.almacen_id,
+        producto_id=producto_id,
+        almacen_id=almacen_id,
         tipo=TipoMovimientoStock.ENTRADA,
-        cantidad=data.cantidad,
-        referencia_tipo=data.referencia_tipo,
-        referencia_id=data.referencia_id,
-        proveedor_id=data.proveedor_id,
-        costo_unitario=data.costo_unitario,
-        costo_ponderado=data.costo_ponderado,
-        condicion_pago=data.condicion_pago,
-        fecha_limite_pago=data.fecha_limite_pago,
-        notas=data.notas,
-        cantidad_restante=data.cantidad,
+        cantidad=cantidad,
+        referencia_tipo=referencia_tipo,
+        referencia_id=referencia_id,
+        proveedor_id=proveedor_id,
+        costo_unitario=costo_unitario,
+        costo_ponderado=costo_ponderado,
+        condicion_pago=condicion_pago,
+        fecha_limite_pago=fecha_limite_pago,
+        notas=notas,
+        cantidad_restante=cantidad,
         creado_en=now_paraguay()
     )
     db.add(movimiento)
+    await db.flush()
+    return movimiento
+
+@api_router.post("/stock/entrada")
+async def entrada_stock(data: MovimientoStockCreate, db: AsyncSession = Depends(get_db)):
+    if await _es_servicio(db, data.producto_id):
+        raise HTTPException(status_code=400, detail="Es un servicio: no lleva stock")
+    producto_serial, lista_seriales = None, []
+    if seriales_activo():
+        producto_serial = await db.get(Producto, data.producto_id)
+        if not producto_serial:
+            raise HTTPException(status_code=404, detail="Producto no encontrado")
+        lista_seriales = await seriales.validar_alta(db, producto_serial.empresa_id, producto_serial, data.seriales,
+                                                     data.cantidad)
+    movimiento = await registrar_entrada_stock(
+        db, producto_id=data.producto_id, almacen_id=data.almacen_id, cantidad=data.cantidad,
+        costo_unitario=data.costo_unitario, costo_ponderado=data.costo_ponderado, proveedor_id=data.proveedor_id,
+        precio_venta=data.precio_venta, condicion_pago=data.condicion_pago, fecha_limite_pago=data.fecha_limite_pago,
+        notas=data.notas, referencia_tipo=data.referencia_tipo, referencia_id=data.referencia_id)
+    if lista_seriales:
+        seriales.agregar(db, producto_serial.empresa_id, producto_serial.id, lista_seriales, movimiento_id=movimiento.id)
 
     # Si la condición de pago es crédito, crear deuda al proveedor
     if data.condicion_pago == 'credito' and data.proveedor_id and data.costo_unitario is not None:
@@ -2596,6 +2925,42 @@ async def crear_venta(data: VentaCreate, crear_pendiente: bool = False, db: Asyn
     await db.refresh(venta)
     return venta
 
+async def _datos_nota_pedido(db: AsyncSession, empresa_id: int, cliente: Cliente, cliente_privilegios: Cliente,
+                             tipo_pago, vendedor_id: Optional[int], dias_credito: Optional[int],
+                             regimen_turismo: bool, pasaporte: Optional[str], pais: Optional[str]) -> dict:
+    """Vendedor, plazo del crédito y régimen turismo de una venta, validados.
+    - vendedor: un usuario activo de la empresa.
+    - días de crédito (sólo a crédito): los indicados o, si no, los del cliente (el que tiene el crédito).
+    - régimen turismo (módulo turismo): venta exenta a un turista extranjero; exige pasaporte (el cargado o
+      el del cliente)."""
+    if vendedor_id is not None:
+        vendedor = await db.get(Usuario, vendedor_id)
+        if not vendedor or vendedor.empresa_id != empresa_id or not vendedor.activo:
+            raise HTTPException(status_code=400, detail="El vendedor no es un usuario activo de la empresa")
+    if tipo_pago == TipoPago.CREDITO:
+        dias = dias_credito if dias_credito is not None else (cliente_privilegios.dias_credito or 0)
+    else:
+        dias = None
+    datos = {"vendedor_id": vendedor_id, "dias_credito": dias, "regimen_turismo": bool(regimen_turismo),
+             "pasaporte": None, "pais": None}
+    if regimen_turismo:
+        if not estado_de_modulos().get("turismo"):
+            raise HTTPException(status_code=400, detail="El régimen turismo no está habilitado en este sistema")
+        datos["pasaporte"] = _texto_o_none(pasaporte) or cliente.pasaporte
+        datos["pais"] = _texto_o_none(pais) or cliente.pais
+        if not datos["pasaporte"]:
+            raise HTTPException(status_code=400, detail="Régimen turismo: cargá el pasaporte del cliente")
+    return datos
+
+def _vencimiento(desde: date, dias: Optional[int]) -> Optional[date]:
+    return desde + timedelta(days=dias) if dias else None
+
+async def _seriales_elegidos(db: AsyncSession, empresa_id: int, item) -> Optional[list]:
+    """Los seriales elegidos en el renglón (módulo seriales), validados; None si no corresponde."""
+    if not seriales_activo() or not item.producto_id:
+        return None
+    return await seriales.validar_eleccion(db, empresa_id, item.producto_id, item.seriales, item.cantidad)
+
 async def armar_venta(db: AsyncSession, data: VentaCreate, crear_pendiente: bool, aplicar_descuento: bool = True) -> Venta:
     """Crea la venta (BORRADOR, o PENDIENTE si crear_pendiente) con sus ítems, sin confirmar la
     transacción: quien llama hace el commit. Calcula costo, descuento del cliente e IVA. También
@@ -2620,19 +2985,25 @@ async def armar_venta(db: AsyncSession, data: VentaCreate, crear_pendiente: bool
         if data.tipo_pago == TipoPago.CHEQUE and not cliente_privilegios.acepta_cheque:
             raise HTTPException(status_code=400, detail="Este cliente no tiene habilitado el pago con cheque")
     
+    nota = await _datos_nota_pedido(db, data.empresa_id, cliente, cliente_privilegios, data.tipo_pago,
+                                    data.vendedor_id or data.usuario_id, data.dias_credito,
+                                    data.regimen_turismo, data.pasaporte, data.pais)
+
     # El descuento del cliente lo aplica quien tiene ventas.aplicar_descuento (la pantalla de Ventas hace lo mismo)
     descuento_porcentaje = (cliente_privilegios.descuento_porcentaje or Decimal('0')) if aplicar_descuento else Decimal('0')
-    
+
     subtotal = Decimal('0')
     costo_total = Decimal('0')
     items_data = []
-    
+
     # Solo validar stock si no es venta pendiente
     for item in data.items:
         item_total = Decimal(str(item.cantidad)) * item.precio_unitario
         subtotal += item_total
 
         precio_costo, tasa_iva = await _costo_y_tasa_iva(db, item)
+        if nota["regimen_turismo"]:
+            tasa_iva = 0  # régimen turismo: todos los renglones exentos
         costo_total += Decimal(str(item.cantidad)) * precio_costo
 
         items_data.append({
@@ -2640,9 +3011,10 @@ async def armar_venta(db: AsyncSession, data: VentaCreate, crear_pendiente: bool
             'total': item_total,
             'precio_costo': precio_costo,
             'tasa_iva': tasa_iva,
+            'seriales': await _seriales_elegidos(db, data.empresa_id, item),
         })
         
-        if not crear_pendiente and item.producto_id:
+        if not crear_pendiente and item.producto_id and not await _es_servicio(db, item.producto_id):
             stock_result = await db.execute(
                 select(func_sql.coalesce(func_sql.sum(StockActual.cantidad), 0))
                 .where(StockActual.producto_id == item.producto_id)
@@ -2679,11 +3051,14 @@ async def armar_venta(db: AsyncSession, data: VentaCreate, crear_pendiente: bool
                 detail=f"Crédito insuficiente. Límite: {float(limite):,.0f}, Usado: {float(credito_usado):,.0f}, Disponible: {float(disponible):,.0f} Gs"
             )
     
+    numero_nota = (await numeracion.siguiente(db, data.empresa_id, "nota_pedido"))["numero"]
     venta = Venta(
         empresa_id=data.empresa_id,
         cliente_id=data.cliente_id,
         usuario_id=data.usuario_id,
         representante_cliente_id=data.representante_cliente_id,
+        numero_nota=numero_nota,
+        **nota,
         total=total,
         iva=iva,
         descuento=descuento,
@@ -2703,6 +3078,62 @@ async def armar_venta(db: AsyncSession, data: VentaCreate, crear_pendiente: bool
     await db.flush()
     return venta
 
+@api_router.get("/ventas/proximo-numero")
+async def proximo_numero_venta(empresa_id: int, db: AsyncSession = Depends(get_db)):
+    """Los números que va a llevar la próxima venta (sin reservarlos), para la cabecera de la nota de pedido."""
+    nota = await numeracion.proximo(db, empresa_id, "nota_pedido")
+    factura = await numeracion.proximo(db, empresa_id, "factura")
+    t = await numeracion.timbrado()
+    await db.commit()
+    return {"nota": int(nota), "factura": factura, "timbrado": t["numero"] if t else None,
+            "timbrado_vence": t["vigencia_hasta"] if t else None}
+
+@api_router.get("/numeracion")
+async def ver_numeracion(empresa_id: int, db: AsyncSession = Depends(get_db)):
+    """Timbrado y, por documento, el último número usado, el mínimo que se puede cargar y el próximo."""
+    return await numeracion.estado(db, empresa_id, lambda modulo: estado_de_modulos().get(modulo, False))
+
+class UltimoNumero(BaseModel):
+    ultimo: int
+
+@api_router.put("/numeracion/{clave}")
+async def cambiar_numeracion(clave: str, data: UltimoNumero, empresa_id: int,
+                             usuario: Usuario = Depends(get_current_usuario), db: AsyncSession = Depends(get_db)):
+    """Carga el último número usado de un documento (al empezar a usar el sistema, se sigue desde el último
+    del sistema anterior). El próximo documento lleva el siguiente. Queda en el historial de Configuración."""
+    if clave not in numeracion.TIPOS:
+        raise HTTPException(status_code=404, detail="Documento desconocido")
+    try:
+        anterior, nuevo = await numeracion.fijar_ultimo(db, empresa_id, clave, data.ultimo)
+    except numeracion.SinTimbrado:
+        raise HTTPException(status_code=400, detail="Primero cargá el timbrado")
+    except numeracion.NumeroInvalido as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    db.add(CambioConfiguracion(clave=f"numeracion.{clave}", valor_anterior=str(anterior), valor_nuevo=str(nuevo),
+                               usuario_id=usuario.id))
+    await db.commit()
+    return await numeracion.estado(db, empresa_id, lambda modulo: estado_de_modulos().get(modulo, False))
+
+# Documentos de venta numerados. Cada uno sabe cuál es su número más alto ya usado (no se puede cargar un
+# último número menor) y la nota de pedido arranca, la primera vez, desde el último id de venta: así una
+# instancia que ya tenía ventas sigue con números parecidos a los que imprimía la boleta.
+async def _nota_usada(db: AsyncSession, empresa_id: int, prefijo: str) -> int:
+    return await db.scalar(select(func_sql.max(Venta.numero_nota)).where(Venta.empresa_id == empresa_id)) or 0
+
+async def _nota_inicial(db: AsyncSession, empresa_id: int) -> int:
+    return await db.scalar(select(func_sql.max(Venta.id)).where(Venta.empresa_id == empresa_id)) or 0
+
+async def _factura_usada(db: AsyncSession, empresa_id: int, prefijo: str) -> int:
+    # 001-001-0004984: con los 7 dígitos rellenos, el orden de texto es el numérico
+    ultimo = await db.scalar(select(func_sql.max(Venta.numero_factura))
+                             .where(Venta.empresa_id == empresa_id, Venta.numero_factura.like(f"{prefijo}%")))
+    return int(ultimo[len(prefijo):]) if ultimo else 0
+
+numeracion.registrar_tipo(numeracion.TipoDocumento("nota_pedido", "Nota de pedido", numeracion.INTERNO, 101,
+                                                   usado=_nota_usada, inicial=_nota_inicial))
+numeracion.registrar_tipo(numeracion.TipoDocumento("factura", "Factura (preimpresa)", numeracion.PREIMPRESO, 1,
+                                                   usado=_factura_usada))
+
 @api_router.post("/ventas/{venta_id}/confirmar", response_model=VentaResponse)
 async def confirmar_venta(venta_id: int, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
@@ -2714,7 +3145,10 @@ async def confirmar_venta(venta_id: int, db: AsyncSession = Depends(get_db)):
     
     if venta.estado != EstadoVenta.BORRADOR:
         raise HTTPException(status_code=400, detail="La venta ya fue procesada")
-    
+
+    if seriales_activo():
+        await seriales.vender(db, venta, venta.items, today_paraguay())
+
     for item in venta.items:
         if item.producto_id:
             stock_result = await db.execute(
@@ -2769,7 +3203,8 @@ async def confirmar_venta(venta_id: int, db: AsyncSession = Depends(get_db)):
             monto_original=venta.total,
             monto_pendiente=venta.total,
             descripcion=f"Venta #{venta.id}",
-            fecha_venta=today_paraguay()
+            fecha_venta=today_paraguay(),
+            fecha_vencimiento=_vencimiento(today_paraguay(), venta.dias_credito),
         )
         db.add(credito)
     
@@ -2827,6 +3262,25 @@ async def actualizar_venta_pendiente(venta_id: int, data: VentaUpdate, db: Async
     # Update es_delivery if provided
     if data.es_delivery is not None:
         venta.es_delivery = data.es_delivery
+
+    # Nota de pedido: vendedor, plazo y régimen turismo (lo que no viene queda como estaba)
+    regimen_antes = venta.regimen_turismo
+    cliente_venta = await db.get(Cliente, venta.cliente_id)
+    cliente_credito = (await db.get(Cliente, venta.representante_cliente_id) if venta.representante_cliente_id else None) or cliente_venta
+    regimen = data.regimen_turismo if data.regimen_turismo is not None else venta.regimen_turismo
+    nota = await _datos_nota_pedido(
+        db, venta.empresa_id, cliente_venta, cliente_credito, venta.tipo_pago,
+        data.vendedor_id if data.vendedor_id is not None else venta.vendedor_id,
+        data.dias_credito if data.dias_credito is not None else venta.dias_credito,
+        regimen, data.pasaporte if data.pasaporte is not None else venta.pasaporte,
+        data.pais if data.pais is not None else venta.pais)
+    for campo, valor in nota.items():
+        setattr(venta, campo, valor)
+    if data.items is None and venta.regimen_turismo != regimen_antes:
+        # cambió el régimen sin tocar los renglones: cada uno vuelve a su tasa (o queda exento) y se recalcula el IVA
+        for item in venta.items:
+            item.tasa_iva = 0 if venta.regimen_turismo else (await _costo_y_tasa_iva(db, item))[1]
+        venta.iva = iva_total(desglose_iva([(i.total, i.tasa_iva) for i in venta.items], venta.total))
     
     # Update items if provided
     if data.items is not None:
@@ -2860,9 +3314,11 @@ async def actualizar_venta_pendiente(venta_id: int, data: VentaUpdate, db: Async
             subtotal += item_total
 
             precio_costo, tasa_iva = await _costo_y_tasa_iva(db, item)
+            if venta.regimen_turismo:
+                tasa_iva = 0
             costo_total += Decimal(str(item.cantidad)) * precio_costo
             montos_iva.append((item_total, tasa_iva))
-            
+
             venta_item = VentaItem(
                 venta_id=venta.id,
                 producto_id=item.producto_id,
@@ -2873,6 +3329,8 @@ async def actualizar_venta_pendiente(venta_id: int, data: VentaUpdate, db: Async
                 total=item_total,
                 observaciones=item.observaciones,
                 tasa_iva=tasa_iva,
+                cajas=item.cajas,
+                seriales=await _seriales_elegidos(db, venta.empresa_id, item),
             )
             db.add(venta_item)
         
@@ -2974,7 +3432,10 @@ async def confirmar_venta_pendiente(venta_id: int, db: AsyncSession = Depends(ge
     
     if venta.estado != EstadoVenta.PENDIENTE:
         raise HTTPException(status_code=400, detail="Solo se pueden confirmar ventas PENDIENTES")
-    
+
+    if seriales_activo():
+        await seriales.vender(db, venta, venta.items, today_paraguay())
+
     # Get cliente para validaciones
     cliente_result = await db.execute(select(Cliente).where(Cliente.id == venta.cliente_id))
     cliente = cliente_result.scalar_one_or_none()
@@ -2991,9 +3452,9 @@ async def confirmar_venta_pendiente(venta_id: int, db: AsyncSession = Depends(ge
     if venta.tipo_pago == TipoPago.CHEQUE and not cliente_privilegios.acepta_cheque:
         raise HTTPException(status_code=400, detail="Este cliente no tiene habilitado el pago con cheque")
     
-    # Validate stock for each item
+    # Validate stock for each item (los servicios no llevan stock)
     for item in venta.items:
-        if item.producto_id:
+        if item.producto_id and not await _es_servicio(db, item.producto_id):
             stock_result = await db.execute(
                 select(func_sql.coalesce(func_sql.sum(StockActual.cantidad), 0))
                 .where(StockActual.producto_id == item.producto_id)
@@ -3077,7 +3538,8 @@ async def confirmar_venta_pendiente(venta_id: int, db: AsyncSession = Depends(ge
             monto_original=venta.total,
             monto_pendiente=venta.total,
             descripcion=f"Venta #{venta.id}",
-            fecha_venta=today_paraguay()
+            fecha_venta=today_paraguay(),
+            fecha_vencimiento=_vencimiento(today_paraguay(), venta.dias_credito),
         )
         db.add(credito)
     
@@ -3135,6 +3597,7 @@ async def listar_ventas(
     fecha_hasta: Optional[str] = None,
     cliente_id: Optional[int] = None,
     usuario_id: Optional[int] = None,
+    vendedor_id: Optional[int] = None,
     estado: Optional[str] = None,
     monto_min: Optional[float] = None,
     monto_max: Optional[float] = None,
@@ -3156,6 +3619,8 @@ async def listar_ventas(
         query = query.where(Venta.cliente_id == cliente_id)
     if usuario_id:
         query = query.where(Venta.usuario_id == usuario_id)
+    if vendedor_id:
+        query = query.where(func_sql.coalesce(Venta.vendedor_id, Venta.usuario_id) == vendedor_id)
     if estado:
         try:
             query = query.where(Venta.estado == EstadoVenta[estado])
@@ -3172,12 +3637,14 @@ async def listar_ventas(
     result = await db.execute(query)
     rows = result.all()
     items_por_venta = await _items_por_venta(db, [venta.id for venta, _ in rows])
+    vendedores = await _nombres_de_usuarios(db, {venta.vendedor_id or venta.usuario_id for venta, _ in rows})
     ventas = []
     for venta, cliente in rows:
         venta_dict = VentaResponse.model_validate(venta).model_dump()
         venta_dict['items'] = [_venta_item_dict(*fila) for fila in items_por_venta.get(venta.id, [])]
         venta_dict['cliente_nombre'] = f"{cliente.nombre} {cliente.apellido or ''}"
         venta_dict['cliente_ruc'] = cliente.ruc
+        venta_dict['vendedor_nombre'] = vendedores.get(venta.vendedor_id or venta.usuario_id)
         ventas.append(VentaConDetalles(**venta_dict))
     
     return ventas
@@ -3199,7 +3666,16 @@ async def obtener_venta(venta_id: int, db: AsyncSession = Depends(get_db)):
     venta_dict['items'] = [_venta_item_dict(*fila) for fila in items_por_venta.get(venta.id, [])]
     venta_dict['cliente_nombre'] = f"{cliente.nombre} {cliente.apellido or ''}"
     venta_dict['cliente_ruc'] = cliente.ruc
+    venta_dict['vendedor_nombre'] = (await _nombres_de_usuarios(db, {venta.vendedor_id or venta.usuario_id})).get(
+        venta.vendedor_id or venta.usuario_id)
     return VentaConDetalles(**venta_dict)
+
+async def _nombres_de_usuarios(db: AsyncSession, ids) -> dict:
+    ids = [i for i in ids if i]
+    if not ids:
+        return {}
+    filas = await db.execute(select(Usuario.id, Usuario.nombre, Usuario.apellido).where(Usuario.id.in_(ids)))
+    return {f.id: f"{f.nombre} {f.apellido or ''}".strip() for f in filas.all()}
 
 async def _factura_electronica_de(db: AsyncSession, venta_id: int):
     """Factura electrónica vigente de una venta (o None)."""
@@ -3311,6 +3787,9 @@ async def anular_venta(venta_id: int, request: Request, db: AsyncSession = Depen
                 if materia:
                     materia.estado = EstadoMateria.DISPONIBLE
         
+        # Los seriales vendidos vuelven al stock (si los hay: no depende de que el módulo siga prendido)
+        await seriales.devolver_de_venta(db, venta_id)
+
         # 2. Devolver crédito si fue venta a crédito
         if venta.tipo_pago == TipoPago.CREDITO:
             credito_result = await db.execute(
@@ -3854,6 +4333,10 @@ async def descargar_xlsx_presupuesto(presupuesto_id: int, db: AsyncSession = Dep
     )
 
 # ==================== BOLETA Y FACTURA ====================
+def _texto_seriales(item: VentaItem) -> str:
+    """Los números de serie en la descripción del renglón impreso (para la garantía)."""
+    return f" · S/N {', '.join(item.seriales)}" if item.seriales else ''
+
 @api_router.get("/ventas/{venta_id}/boleta")
 async def generar_boleta(venta_id: int, db: AsyncSession = Depends(get_db)):
     """Generate boleta data for printing"""
@@ -3896,7 +4379,9 @@ async def generar_boleta(venta_id: int, db: AsyncSession = Depends(get_db)):
             items.append({
                 'codigo': codigo,
                 'cantidad': float(item.cantidad),
-                'descripcion': descripcion,
+                'cajas': item.cajas,
+                'descripcion': descripcion + (f" · {item.observaciones}" if item.observaciones else '')
+                               + _texto_seriales(item),
                 'iva': item.tasa_iva,
                 'precio': float(item.precio_unitario),
                 'total': float(item.total)
@@ -3906,7 +4391,7 @@ async def generar_boleta(venta_id: int, db: AsyncSession = Depends(get_db)):
         creado_en_py, fecha_modificada = fecha_documento(venta, 'BOLETA')
         return {
             'tipo': 'BOLETA',
-            'numero': venta.id,
+            'numero': venta.numero_nota or venta.id,
             'fecha': creado_en_py.strftime('%d/%m/%Y %I:%M %p'),
             'fecha_modificada': fecha_modificada,
             'estado': venta.estado.value if venta.estado else 'BORRADOR',
@@ -3918,12 +4403,16 @@ async def generar_boleta(venta_id: int, db: AsyncSession = Depends(get_db)):
                 'direccion': empresa.direccion
             },
             'cliente': {
+                'numero': cliente.numero,
                 'nombre': f"{cliente.nombre} {cliente.apellido or ''}".strip(),
-                'ruc': cliente.ruc or '0',
+                'ruc': _documento_cliente(venta, cliente) or '0',
                 'direccion': cliente.direccion or '0',
                 'telefono': cliente.telefono or '0'
             },
-            'vendedor': f"{usuario.nombre} {usuario.apellido or ''}".strip(),
+            'vendedor': (await _nombres_de_usuarios(db, {venta.vendedor_id or venta.usuario_id})).get(
+                venta.vendedor_id or venta.usuario_id, f"{usuario.nombre} {usuario.apellido or ''}".strip()),
+            'regimen_turismo': venta.regimen_turismo,
+            **(await _condicion_credito(db, venta)),
             'items': items,
             'subtotal_sin_descuento': float(venta.total + venta.descuento),
             'descuento': float(venta.descuento),
@@ -3939,6 +4428,22 @@ async def generar_boleta(venta_id: int, db: AsyncSession = Depends(get_db)):
         logger.error(f"Error generando datos de boleta para venta {venta_id}: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=f"Error al generar boleta: {str(e)}")
 
+def _documento_cliente(venta, cliente) -> Optional[str]:
+    """Documento impreso del cliente: el RUC, o el pasaporte en una venta con régimen turismo."""
+    if venta.regimen_turismo and venta.pasaporte:
+        return f"Pasaporte {venta.pasaporte}" + (f" ({venta.pais})" if venta.pais else "")
+    return cliente.ruc
+
+async def _condicion_credito(db: AsyncSession, venta) -> dict:
+    """Plazo y vencimiento impresos de una venta a crédito (vacío si es contado)."""
+    if venta.tipo_pago != TipoPago.CREDITO:
+        return {'dias_credito': None, 'vencimiento': None}
+    vence = await db.scalar(select(CreditoCliente.fecha_vencimiento).where(CreditoCliente.venta_id == venta.id)
+                            .order_by(CreditoCliente.id).limit(1))
+    if vence is None and venta.dias_credito and venta.estado != EstadoVenta.CONFIRMADA:
+        vence = _vencimiento(today_paraguay(), venta.dias_credito)  # todavía sin confirmar: desde hoy
+    return {'dias_credito': venta.dias_credito, 'vencimiento': vence.strftime('%d/%m/%Y') if vence else None}
+
 # Columna de la factura (Exentas / 5% / 10%) para cada tasa de IVA
 COLUMNA_IVA = {0: 'exenta', 5: 'iva_5', 10: 'iva_10'}
 
@@ -3951,6 +4456,30 @@ def _subtotales_por_tasa(desglose: dict, venta) -> dict:
     if len(desglose) == 1:
         subtotales['subtotal_' + COLUMNA_IVA[next(iter(desglose))]] = float(venta.total + venta.descuento)
     return subtotales
+
+@api_router.post("/ventas/{venta_id}/factura/numerar")
+async def numerar_factura(venta_id: int, db: AsyncSession = Depends(get_db)):
+    """Le da a la venta el número de la factura preimpresa (la hoja siguiente del talonario) con el timbrado
+    vigente. Se llama al imprimir. Si ya tiene número, devuelve el mismo: reimprimir no gasta otra hoja."""
+    venta = await db.get(Venta, venta_id)
+    if not venta:
+        raise HTTPException(status_code=404, detail="Venta no encontrada")
+    if venta.numero_factura:
+        return {"numero_factura": venta.numero_factura, "timbrado": venta.timbrado, "nuevo": False}
+    if venta.estado == EstadoVenta.ANULADA:
+        raise HTTPException(status_code=400, detail="La venta está anulada")
+    cliente = await db.get(Cliente, venta.cliente_id)
+    if not cliente or not _documento_cliente(venta, cliente):
+        raise HTTPException(status_code=400, detail="El cliente no tiene RUC para emitir factura")
+    try:
+        numero = await numeracion.siguiente(db, venta.empresa_id, "factura", hoy=today_paraguay())
+    except numeracion.SinTimbrado:
+        raise HTTPException(status_code=400, detail="Cargá el timbrado en Configuración › Timbrado y numeración para numerar facturas")
+    except numeracion.TimbradoNoVigente as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    venta.numero_factura, venta.timbrado, venta.facturada = numero["texto"], numero["timbrado"], True
+    await db.commit()
+    return {"numero_factura": venta.numero_factura, "timbrado": venta.timbrado, "nuevo": True}
 
 @api_router.get("/ventas/{venta_id}/factura")
 async def generar_factura(venta_id: int, db: AsyncSession = Depends(get_db)):
@@ -3970,8 +4499,8 @@ async def generar_factura(venta_id: int, db: AsyncSession = Depends(get_db)):
         
         venta, cliente, usuario, empresa = row
         
-        # Check if client has RUC for factura
-        if not cliente.ruc:
+        # Check if client has RUC for factura (régimen turismo: el pasaporte)
+        if not _documento_cliente(venta, cliente):
             raise HTTPException(status_code=400, detail="El cliente no tiene RUC para emitir factura")
 
         items_result = await db.execute(
@@ -3998,7 +4527,7 @@ async def generar_factura(venta_id: int, db: AsyncSession = Depends(get_db)):
             columnas[COLUMNA_IVA[item.tasa_iva]] = float(item.total)
             items.append({
                 'cantidad': float(item.cantidad),
-                'descripcion': descripcion,
+                'descripcion': descripcion + _texto_seriales(item),
                 'precio_unitario': float(item.precio_unitario),
                 **columnas,
             })
@@ -4010,9 +4539,22 @@ async def generar_factura(venta_id: int, db: AsyncSession = Depends(get_db)):
         
         # Fecha de impresion (respeta correccion manual, hora original intacta)
         creado_en_py_f, fecha_modificada_f = fecha_documento(venta, 'FACTURA')
+        # Número: el asignado al imprimirla (POST /ventas/{id}/factura/numerar). Sin asignar todavía, el que
+        # va a tocar (sin reservarlo: mirar la vista previa no gasta una hoja del talonario). Sin timbrado
+        # cargado, como antes: el id de la venta.
+        if venta.numero_factura:
+            numero_factura, numero_asignado, timbrado_factura = venta.numero_factura, True, venta.timbrado
+        else:
+            numero_factura = await numeracion.proximo(db, venta.empresa_id, "factura")
+            numero_asignado = False
+            timbrado_factura = (await numeracion.timbrado() or {}).get("numero")
+            if numero_factura is None:
+                numero_factura = f"{venta.id:07d}"
         return {
             'tipo': 'FACTURA',
-            'numero': f"{venta.id:07d}",
+            'numero': numero_factura,
+            'numero_asignado': numero_asignado,
+            'timbrado': timbrado_factura,
             'fecha': creado_en_py_f.strftime('%d de %B de %Y'),
             'fecha_modificada': fecha_modificada_f,
             'condicion': venta.tipo_pago.value if venta.tipo_pago else 'CONTADO',
@@ -4024,10 +4566,12 @@ async def generar_factura(venta_id: int, db: AsyncSession = Depends(get_db)):
             },
             'cliente': {
                 'nombre': f"{cliente.nombre} {cliente.apellido or ''}".strip(),
-                'ruc': cliente.ruc,
+                'ruc': _documento_cliente(venta, cliente),
                 'direccion': cliente.direccion or '',
                 'telefono': cliente.telefono or ''
             },
+            'regimen_turismo': venta.regimen_turismo,
+            **(await _condicion_credito(db, venta)),
             'items': items,
             **subtotales,
             'descuento': float(venta.descuento),
@@ -5943,7 +6487,18 @@ async def obtener_alertas(empresa_id: int, db: AsyncSession = Depends(get_db)):
             nivel="warning",
             referencia_id=row[0]
         ))
-    
+
+    # Timbrado de la factura preimpresa: aviso 60 días antes; vencido, no se pueden numerar facturas
+    timbrado_actual = await numeracion.timbrado()
+    if timbrado_actual and timbrado_actual["vigencia_hasta"]:
+        dias = (date.fromisoformat(timbrado_actual["vigencia_hasta"]) - today).days
+        if dias < 0:
+            alertas.append(Alerta(tipo="timbrado", nivel="danger",
+                                  mensaje=f"El timbrado {timbrado_actual['numero']} venció: cargá el nuevo para seguir facturando"))
+        elif dias <= 60:
+            alertas.append(Alerta(tipo="timbrado", nivel="danger" if dias <= 15 else "warning",
+                                  mensaje=f"El timbrado {timbrado_actual['numero']} vence en {dias} días"))
+
     return alertas
 
 # ==================== REPORTES PDF ====================
@@ -8173,7 +8728,17 @@ PERMISOS_REQUERIDOS = [
     ("presupuestos.eliminar", "Eliminar presupuestos"),
     ("sistema.integraciones", "Configurar integraciones y claves de APIs (SIFEN SIS, canales)"),
 ]
-# Permisos del CRM (repo ethercloud-crm): sólo en instancias con el módulo. Se asignan a los roles
+# Permisos de los módulos de comercio: sólo en instancias con el módulo.
+if "compras" in MODULOS_ACTIVOS:
+    PERMISOS_REQUERIDOS += [
+        ("compras.ver", "Ver compras (facturas de proveedores)"),
+        ("compras.crear", "Registrar compras: suman stock y, a crédito, la deuda con el proveedor"),
+    ]
+if "seriales" in MODULOS_ACTIVOS:
+    PERMISOS_REQUERIDOS += [
+        ("seriales.ver", "Buscar seriales: de qué compra vino, a quién se vendió y la garantía"),
+    ]
+# Permisos del CRM (repo ethercloud-crm): sólo en instancias con el módulo.Se asignan a los roles
 # desde Permisos; los administradores los reciben solos.
 if "crm" in MODULOS_ACTIVOS:
     PERMISOS_REQUERIDOS += [
@@ -8240,8 +8805,8 @@ async def revocar_token_servicio(token_id: int, usuario: Usuario = Depends(get_c
 
 @api_router.get("/sistema/modulos")
 async def modulos_de_la_instancia():
-    """Qué módulos opcionales tiene activos esta instancia."""
-    return {m: m in MODULOS_ACTIVOS for m in MODULOS_DISPONIBLES}
+    """Qué módulos tiene esta instancia: los opcionales (MODULOS) y los de la base que no se ocultaron."""
+    return estado_de_modulos()
 
 @api_router.post("/sistema/sync-permisos", dependencies=[Depends(requiere_permiso("sistema.configurar"))])
 async def sync_permisos(db: AsyncSession = Depends(get_db)):
@@ -8409,12 +8974,17 @@ async def reset_database(db: AsyncSession = Depends(get_db)):
         raise HTTPException(status_code=500, detail=f"Error al resetear base de datos: {str(e)}")
 
 # Include routers
+# Módulos en archivo propio que van con el token, el permiso por ruta y el módulo del api_router
+api_router.include_router(compras.crear_router(get_current_usuario, registrar_entrada_stock, today_paraguay,
+                                               seriales_activo))
+api_router.include_router(seriales.crear_router(get_current_usuario, today_paraguay))
 app.include_router(public_router)
 app.include_router(api_router)
 # API de integración para el CRM y el bot (integracion.py): autenticación y permisos propios
 app.include_router(crear_router_integracion(usuario_desde_jwt, _tiene_algun_permiso, armar_venta))
 app.include_router(crear_router_fiscal(usuario_desde_jwt, _tiene_algun_permiso))
-app.include_router(configuracion.crear_router(usuario_desde_jwt, _tiene_algun_permiso, MODULOS_ACTIVOS))
+app.include_router(configuracion.crear_router(usuario_desde_jwt, _tiene_algun_permiso, MODULOS_ACTIVOS,
+                                             lambda modulo: estado_de_modulos().get(modulo, False)))
 
 # Health check sin datos internos (rutas de disco ni variables de entorno)
 @app.get("/health")

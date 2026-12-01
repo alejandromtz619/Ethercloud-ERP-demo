@@ -24,7 +24,7 @@ import { Layers, Plus, Loader2, Search, Edit, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 
 const Categorias = () => {
-  const { api, empresa } = useApp();
+  const { api, empresa, etiquetas: et } = useApp();
   const [categorias, setCategorias] = useState([]);
   const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -39,7 +39,7 @@ const Categorias = () => {
       const data = await api(`/categorias?empresa_id=${empresa.id}`);
       setCategorias(data);
     } catch (e) {
-      toast.error('Error al cargar categorías');
+      toast.error(`Error al cargar ${et.categoriasMin}`);
     } finally {
       setLoading(false);
     }
@@ -74,13 +74,13 @@ const Categorias = () => {
           method: 'PUT',
           body: JSON.stringify({ nombre })
         });
-        toast.success('Categoría actualizada');
+        toast.success(`${et.categoria} ${et.actualizada}`);
       } else {
         await api('/categorias', {
           method: 'POST',
           body: JSON.stringify({ nombre, empresa_id: empresa.id })
         });
-        toast.success('Categoría creada');
+        toast.success(`${et.categoria} ${et.creada}`);
       }
 
       setDialogOpen(false);
@@ -94,10 +94,10 @@ const Categorias = () => {
   };
 
   const handleDelete = async (id) => {
-    if (!window.confirm('¿Eliminar esta categoría?')) return;
+    if (!window.confirm(`¿Eliminar ${et.esta} ${et.categoriaMin}?`)) return;
     try {
       await api(`/categorias/${id}`, { method: 'DELETE' });
-      toast.success('Categoría eliminada');
+      toast.success(`${et.categoria} ${et.eliminada}`);
       fetchCategorias();
     } catch (e) {
       toast.error('Error al eliminar');
@@ -120,20 +120,20 @@ const Categorias = () => {
     <div className="space-y-6" data-testid="categorias-page">
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold">Categorías</h1>
-          <p className="text-muted-foreground">Gestión de categorías de productos</p>
+          <h1 className="text-2xl font-bold">{et.categorias}</h1>
+          <p className="text-muted-foreground">Gestión de {et.categoriasMin} de productos</p>
         </div>
         <Dialog open={dialogOpen} onOpenChange={(open) => { setDialogOpen(open); if (!open) resetForm(); }}>
           <DialogTrigger asChild>
             <Button data-testid="crear-categoria-btn">
               <Plus className="mr-2 h-4 w-4" />
-              Nueva Categoría
+              {et.nueva} {et.categoria}
             </Button>
           </DialogTrigger>
           <DialogContent>
-            <DialogDescription className="hidden">Formulario para crear o editar una categoría</DialogDescription>
+            <DialogDescription className="hidden">Formulario para crear o editar {et.categoriaMin}</DialogDescription>
             <DialogHeader>
-              <DialogTitle>{editingId ? 'Editar' : 'Nueva'} Categoría</DialogTitle>
+              <DialogTitle>{editingId ? 'Editar' : et.nueva} {et.categoria}</DialogTitle>
             </DialogHeader>
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
@@ -141,7 +141,7 @@ const Categorias = () => {
                 <Input
                   value={nombre}
                   onChange={(e) => setNombre(e.target.value)}
-                  placeholder="Nombre de la categoría"
+                  placeholder={`Nombre ${et.dela} ${et.categoriaMin}`}
                   data-testid="categoria-nombre-input"
                 />
               </div>
@@ -169,7 +169,7 @@ const Categorias = () => {
             <div className="relative w-64">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
               <Input
-                placeholder="Buscar categoría..."
+                placeholder={`Buscar ${et.categoriaMin}...`}
                 className="pl-9"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
@@ -181,7 +181,7 @@ const Categorias = () => {
           {filteredCategorias.length === 0 ? (
             <div className="text-center py-12">
               <Layers className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-              <p className="text-muted-foreground">No hay categorías registradas</p>
+              <p className="text-muted-foreground">No hay {et.categoriasMin} {et.registradas}</p>
             </div>
           ) : (
             <Table>

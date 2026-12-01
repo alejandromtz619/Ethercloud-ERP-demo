@@ -34,7 +34,7 @@ import ProductoCombobox from '../components/ProductoCombobox';
 import ClienteCombobox from '../components/ClienteCombobox';
 
 const Reportes = () => {
-  const { empresa, API_URL, token, api, hasPermission } = useApp();
+  const { empresa, API_URL, token, api, hasPermission, etiquetas: et } = useApp();
   const puedeExportar = hasPermission('reportes.exportar');
   const [loading, setLoading] = useState({});
 
@@ -339,7 +339,7 @@ const Reportes = () => {
           toSetter: setItemsFechaHasta,
           optional: true
         },
-        { type: 'categoriaSelect', label: 'Categoría (Opcional)' },
+        { type: 'categoriaSelect', label: `${et.categoria} (Opcional)` },
         { type: 'productoSearch', label: 'Producto (Opcional)' },
         { type: 'itemsClienteSearch', label: 'Cliente (Opcional)' }
       ],
@@ -481,7 +481,7 @@ const Reportes = () => {
                                 <SelectValue />
                               </SelectTrigger>
                               <SelectContent>
-                                <SelectItem value="todos">Todas las categorías</SelectItem>
+                                <SelectItem value="todos">{et.todas} {et.categoriasMin}</SelectItem>
                                 {categorias.map(cat => (
                                   <SelectItem key={cat.id} value={String(cat.id)}>{cat.nombre}</SelectItem>
                                 ))}

@@ -22,9 +22,22 @@ agregarla con los permisos de las pantallas que la llamen.
 """
 
 PERMISOS_POR_RUTA = {
+    # Compras (módulo compras, compras.py)
+    ('GET', '/compras'): ('compras.ver',),
+    ('POST', '/compras'): ('compras.crear',),
+    ('GET', '/compras/renglones'): ('compras.ver',),
+    ('GET', '/compras/producto'): ('compras.crear',),
+    ('GET', '/compras/{compra_id}'): ('compras.ver',),
+    # Seriales (módulo seriales, seriales.py). La venta pide los disponibles de un producto para elegir.
+    ('GET', '/seriales'): ('seriales.ver', 'ventas.crear'),
+    ('POST', '/seriales'): ('stock.entrada', 'stock.ajustar'),
+    ('GET', '/seriales/resumen'): ('seriales.ver',),
     ('POST', '/admin/localizar-imagenes-productos'): ('sistema.configurar',),
     ('GET', '/alertas'): ('dashboard.ver',),
-    ('GET', '/almacenes'): ('productos.ver', 'stock.ver'),
+    # Timbrado y numeradores (Configuración › Timbrado y numeración)
+    ('GET', '/numeracion'): ('sistema.configurar',),
+    ('PUT', '/numeracion/{clave}'): ('sistema.configurar',),
+    ('GET', '/almacenes'): ('compras.crear', 'productos.ver', 'stock.ver'),
     ('POST', '/almacenes'): ('stock.ajustar',),
     ('GET', '/auth/me'): (),
     ('POST', '/auth/register'): None,
@@ -35,7 +48,7 @@ PERMISOS_POR_RUTA = {
     ('GET', '/bi/exceso-compras'): ('bi.ver',),
     ('GET', '/bi/producto-evolucion'): ('bi.ver',),
     ('GET', '/bi/sugerencias-compra'): ('bi.ver',),
-    ('GET', '/categorias'): ('productos.ver', 'reportes.ver'),
+    ('GET', '/categorias'): ('compras.crear', 'productos.ver', 'reportes.ver'),
     ('POST', '/categorias'): ('productos.ver',),
     ('DELETE', '/categorias/{categoria_id}'): ('productos.ver',),
     ('PUT', '/categorias/{categoria_id}'): ('productos.ver',),
@@ -114,6 +127,10 @@ PERMISOS_POR_RUTA = {
     ('POST', '/productos'): ('productos.crear',),
     ('GET', '/productos/buscar'): ('presupuestos.ver', 'productos.ver', 'proveedores.ver', 'reportes.ver', 'stock.ver', 'ventas.crear', 'ventas.ver'),
     ('GET', '/productos/codigo/{codigo_barra}'): ('ventas.crear', 'ventas.ver'),
+    # El código se genera desde el alta o la edición de un producto
+    ('GET', '/productos/generar-codigo'): ('productos.crear', 'productos.editar'),
+    # Stock valorizado al costo: sólo quien puede ver costos
+    ('GET', '/productos/resumen-stock'): ('productos.ver_costo',),
     ('GET', '/productos/verificar-codigo-barra'): ('productos.ver', 'stock.ver', 'ventas.crear', 'ventas.ver'),
     ('DELETE', '/productos/{producto_id}'): ('productos.eliminar',),
     ('GET', '/productos/{producto_id}'): ('presupuestos.ver', 'productos.ver', 'proveedores.ver', 'reportes.ver', 'stock.ver', 'ventas.crear', 'ventas.ver'),
@@ -122,7 +139,7 @@ PERMISOS_POR_RUTA = {
     ('PATCH', '/productos/{producto_id}/limpiar-codigo-barra'): ('productos.editar',),
     ('DELETE', '/proveedor-productos/{pp_id}'): ('proveedores.ver',),
     ('PUT', '/proveedor-productos/{pp_id}'): ('proveedores.ver',),
-    ('GET', '/proveedores'): ('productos.ver', 'proveedores.ver', 'stock.ver'),
+    ('GET', '/proveedores'): ('compras.ver', 'productos.ver', 'proveedores.ver', 'stock.ver'),
     ('POST', '/proveedores'): ('proveedores.crear',),
     ('GET', '/proveedores/comparacion-mercado'): ('proveedores.ver',),
     ('GET', '/proveedores/comparacion-mercado/excel'): ('proveedores.ver',),
@@ -181,6 +198,10 @@ PERMISOS_POR_RUTA = {
     ('GET', '/ventas/{venta_id}/boleta'): ('facturas.ver', 'ventas.crear', 'ventas.ver', 'ventas.ver_historial'),
     ('POST', '/ventas/{venta_id}/confirmar'): ('ventas.crear', 'ventas.ver'),
     ('POST', '/ventas/{venta_id}/confirmar-pendiente'): ('ventas.crear', 'ventas.ver'),
+    # Numerar la factura preimpresa: quien puede imprimirla
+    ('POST', '/ventas/{venta_id}/factura/numerar'): ('facturas.ver', 'ventas.crear', 'ventas.ver', 'ventas.ver_historial'),
+    # Próximo número para la cabecera de la nota de pedido
+    ('GET', '/ventas/proximo-numero'): ('ventas.crear', 'presupuestos.ver'),
     ('GET', '/ventas/{venta_id}/factura'): ('facturas.ver', 'ventas.crear', 'ventas.ver', 'ventas.ver_historial'),
     ('PUT', '/ventas/{venta_id}/fecha-impresion'): ('facturas.ver', 'ventas.crear', 'ventas.ver', 'ventas.ver_historial'),
     ('GET', '/ventas/{venta_id}/fechas-impresion'): ('facturas.ver', 'ventas.crear', 'ventas.ver', 'ventas.ver_historial'),

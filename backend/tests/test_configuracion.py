@@ -68,7 +68,7 @@ def usuario_con(client, admin, email, permisos):
 
 def test_secciones_y_valores_por_defecto(client, admin):
     r = ver(client, admin)
-    assert [s["seccion"] for s in r["secciones"]] == ["documentos", "facturacion_electronica", "laboratorio"]
+    assert [s["seccion"] for s in r["secciones"]] == ["apariencia", "documentos", "numeracion", "facturacion_electronica", "laboratorio"]
     assert r["cifrado_disponible"] is True
     punto = campo(r, "fe.punto")
     assert punto["valor"] == "001" and punto["origen"] == "defecto" and punto["editable"]
@@ -188,7 +188,7 @@ def test_permisos(client, admin):
 
 def test_seccion_de_un_modulo_no_contratado_no_aparece(client, admin):
     server.MODULOS_ACTIVOS.discard("fe")
-    assert [x["seccion"] for x in ver(client, admin)["secciones"]] == ["documentos", "laboratorio"]
+    assert [x["seccion"] for x in ver(client, admin)["secciones"]] == ["apariencia", "documentos", "numeracion", "laboratorio"]
     assert cambiar(client, admin, "facturacion_electronica", {"fe.punto": "002"}).status_code == 404
     assert client.post("/api/configuracion/facturacion_electronica/probar", headers=admin).status_code == 404
 
@@ -199,7 +199,7 @@ def test_ajustes_de_impresion_para_cualquier_sesion(client, admin):
     cambiar(client, admin, "documentos", {"documentos.ciudad_factura": "Encarnación", "documentos.ajuste_y_mm": -2.5})
     r = client.get("/api/configuracion/impresion", headers=cajero)
     assert r.status_code == 200 and r.json() == {"factura_modo": "preimpresa", "ciudad_factura": "Encarnación",
-                                                 "ajuste_x_mm": 0.0, "ajuste_y_mm": -2.5}
+                                                 "ajuste_x_mm": 0.0, "ajuste_y_mm": -2.5, "renglones_max": 10}
     assert client.get("/api/configuracion", headers=cajero).status_code == 403  # el resto, no
 
 

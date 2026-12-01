@@ -23,6 +23,8 @@ const ROUTE_PERMISSIONS = {
   '/marcas': 'productos.ver',
   '/categorias': 'productos.ver',
   '/proveedores': 'proveedores.ver',
+  '/compras': 'compras.ver',
+  '/seriales': 'seriales.ver',
   '/clientes': 'clientes.ver',
   '/funcionarios': 'funcionarios.ver',
   '/stock': 'stock.ver',
@@ -39,6 +41,34 @@ const ROUTE_PERMISSIONS = {
   '/bi': 'bi.ver',
   '/gastos': 'gastos.ver',
   '/presupuestos': 'presupuestos.ver',
+};
+
+// Apariencia de la instancia (Configuración › Marca y nombres). Es pública: el login ya sale con la marca.
+const APARIENCIA_DEFECTO = {
+  color_primario: '', color_menu: '', nombre_categoria: 'Categoría', nombre_categorias: 'Categorías', genero_categoria: 'f',
+};
+
+// "#ED1C24" -> "358 85% 52%" (el formato de las variables de color de index.css)
+const hexAHsl = (hex) => {
+  const n = parseInt(hex.slice(1), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => v / 255);
+  const max = Math.max(r, g, b); const min = Math.min(r, g, b); const l = (max + min) / 2;
+  let h = 0; let sat = 0;
+  if (max !== min) {
+    const d = max - min;
+    sat = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    h = max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h /= 6;
+  }
+  return `${(h * 360).toFixed(1)} ${(sat * 100).toFixed(1)}% ${(l * 100).toFixed(1)}%`;
+};
+
+// Texto blanco o negro según lo claro que sea el color de fondo (luminancia relativa)
+const textoSobre = (hex) => {
+  const n = parseInt(hex.slice(1), 16);
+  const lin = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => { const c = v / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+  const lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  return lum > 0.4 ? '0 0% 9%' : '0 0% 100%';
 };
 
 // Decode JWT payload without verification (for client-side expiration check)
@@ -83,7 +113,34 @@ export const AppProvider = ({ children }) => {
   // las peticiones que login() acaba de hacer al fijar el token.
   const tokenCargadoRef = useRef(null);
   const [theme, setTheme] = useState(localStorage.getItem('theme') || 'light');
-  const [primaryColor, setPrimaryColor] = useState(localStorage.getItem('primaryColor') || 'blue');
+  // Marca de la instancia: nombre y apariencia públicos (GET /empresas/1/publico; una empresa por instancia)
+  const [marca, setMarca] = useState({ nombre: null, logo_url: null, apariencia: APARIENCIA_DEFECTO });
+  // Con `nueva` (lo que se acaba de guardar en Configuración) se aplica sin volver a pedirla: con varios
+  // procesos de API, otro podría responder todavía con lo anterior (caché de 30 s)
+  const recargarMarca = useCallback(async (nueva) => {
+    if (nueva) {
+      setMarca((m) => ({ ...m, apariencia: { ...m.apariencia, ...nueva } }));
+      return;
+    }
+    try {
+      const res = await fetch(`${API_URL}/empresas/1/publico`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setMarca({ nombre: data.nombre, logo_url: data.logo_url, apariencia: { ...APARIENCIA_DEFECTO, ...(data.apariencia || {}) } });
+    } catch (_) { /* sin marca: colores y nombres de siempre */ }
+  }, []);
+  useEffect(() => { recargarMarca(); }, [recargarMarca]);
+  const apariencia = marca.apariencia;
+
+  // Color: el que eligió la persona en Sistema; si no eligió, el de la empresa ("marca") o el azul de siempre
+  const [colorElegido, setColorElegido] = useState(() => localStorage.getItem('primaryColor'));
+  const primaryColor = colorElegido && !(colorElegido === 'marca' && !apariencia.color_primario)
+    ? colorElegido
+    : (apariencia.color_primario ? 'marca' : 'blue');
+  const setPrimaryColor = useCallback((color) => {
+    localStorage.setItem('primaryColor', color);
+    setColorElegido(color);
+  }, []);
   const [loading, setLoading] = useState(true);
 
   // Apply theme
@@ -95,8 +152,41 @@ export const AppProvider = ({ children }) => {
   // Apply primary color
   useEffect(() => {
     document.documentElement.setAttribute('data-theme-color', primaryColor);
-    localStorage.setItem('primaryColor', primaryColor);
   }, [primaryColor]);
+
+  // Colores de la empresa como variables CSS (las usa el tema "marca" de index.css)
+  useEffect(() => {
+    const raiz = document.documentElement.style;
+    if (apariencia.color_primario) {
+      raiz.setProperty('--marca-primary', hexAHsl(apariencia.color_primario));
+      raiz.setProperty('--marca-primary-foreground', textoSobre(apariencia.color_primario));
+    } else {
+      raiz.removeProperty('--marca-primary');
+      raiz.removeProperty('--marca-primary-foreground');
+    }
+  }, [apariencia.color_primario]);
+
+  // Título de la pestaña con el nombre de la empresa
+  const nombreEmpresa = empresa?.nombre || marca.nombre;
+  useEffect(() => {
+    document.title = nombreEmpresa ? `${nombreEmpresa} · ERP` : 'Ethercloud ERP';
+  }, [nombreEmpresa]);
+
+  // Cómo se llama la categoría de un producto en esta instancia ("Sector" en una tienda), con su género
+  const etiquetas = useMemo(() => {
+    const m = apariencia.genero_categoria === 'm';
+    const categoria = apariencia.nombre_categoria;
+    const categorias = apariencia.nombre_categorias;
+    return {
+      categoria, categorias,
+      categoriaMin: categoria.toLowerCase(), categoriasMin: categorias.toLowerCase(),
+      nueva: m ? 'Nuevo' : 'Nueva', todas: m ? 'Todos los' : 'Todas las', esta: m ? 'este' : 'esta',
+      creada: m ? 'creado' : 'creada', actualizada: m ? 'actualizado' : 'actualizada', eliminada: m ? 'eliminado' : 'eliminada',
+      registradas: m ? 'registrados' : 'registradas',
+      dela: m ? 'del' : 'de la',
+      la: m ? 'el' : 'la',
+    };
+  }, [apariencia]);
 
   const logout = useCallback(() => {
     tokenCargadoRef.current = null;
@@ -332,10 +422,13 @@ export const AppProvider = ({ children }) => {
     API_URL,
     hasPermission,
     canAccessRoute,
-    ROUTE_PERMISSIONS
+    ROUTE_PERMISSIONS,
+    apariencia,
+    etiquetas,
+    recargarMarca,
   }), [
     user, empresa, token, theme, primaryColor, loading, userPermisos,
-    login, logout, api, hasPermission, canAccessRoute
+    login, logout, api, hasPermission, canAccessRoute, setPrimaryColor, apariencia, etiquetas, recargarMarca
   ]);
 
   return (

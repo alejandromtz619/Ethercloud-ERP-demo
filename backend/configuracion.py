@@ -23,6 +23,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Awaitable, Callable, Optional
 
@@ -66,6 +67,35 @@ def codigo_numerico(digitos: int, opcional: bool = False) -> Callable[[Any], str
     return _validar
 
 
+def fecha_iso(valor) -> str:
+    """AAAA-MM-DD, o vacío."""
+    valor = str(valor or "").strip()
+    if not valor:
+        return ""
+    try:
+        return date.fromisoformat(valor).isoformat()
+    except ValueError:
+        raise ConfiguracionInvalida("debe ser una fecha AAAA-MM-DD")
+
+
+def timbrado_numero(valor) -> str:
+    """Los 8 dígitos del timbrado de la SET, o vacío (sin timbrado: la factura se imprime sin numeración)."""
+    valor = str(valor or "").strip()
+    if valor and not re.fullmatch(r"\d{8}", valor):
+        raise ConfiguracionInvalida("debe tener 8 dígitos")
+    return valor
+
+
+def color_hex(valor) -> str:
+    """#RRGGBB, o vacío (= los colores de siempre)."""
+    valor = str(valor or "").strip()
+    if not valor:
+        return ""
+    if not re.fullmatch(r"#?[0-9a-fA-F]{6}", valor):
+        raise ConfiguracionInvalida("debe ser un color #RRGGBB (por ejemplo #ED1C24)")
+    return "#" + valor.lstrip("#").upper()
+
+
 def opcion(*valores: str) -> Callable[[Any], str]:
     def _validar(valor) -> str:
         valor = str(valor or "").strip()
@@ -106,7 +136,7 @@ class Clave:
     nombre: str
     seccion: str
     etiqueta: str
-    tipo: str = "texto"                  # texto | decimal | opcion (para la pantalla)
+    tipo: str = "texto"                  # texto | decimal | opcion | color | fecha (para la pantalla)
     defecto: Any = None
     secreta: bool = False
     entorno: Optional[str] = None        # variable de entorno que la pisa
@@ -116,11 +146,15 @@ class Clave:
     opciones: tuple = ()                 # tipo opcion: ((valor, etiqueta), ...)
 
 
-# sección -> (título, módulo de MODULOS que la habilita; None = siempre)
+# sección -> (título, módulo que la habilita; None = siempre). El módulo puede ser opcional (MODULOS) o
+# de la base y ocultable (MODULOS_OCULTOS): lo resuelve modulo_visible, que pasa server.py.
 SECCIONES = {
+    "apariencia": ("Marca y nombres", None),
     "documentos": ("Documentos impresos", None),
+    "numeracion": ("Timbrado y numeración", None),
     "facturacion_electronica": ("Facturación electrónica (SIFEN)", "fe"),
-    "laboratorio": ("Laboratorio", None),
+    "laboratorio": ("Laboratorio", "laboratorio"),
+    "seriales": ("Seriales y garantía", "seriales"),
     "integracion": ("API de integración (CRM y bot)", "crm"),
 }
 
@@ -129,7 +163,19 @@ SECCIONES = {
 MODOS_FACTURA = (("preimpresa", "Preimpresa de la SET (impresora matricial Epson LX-350)"),
                  ("electronica", "Electrónica (SIFEN)"))
 
+GENEROS = (("f", "Femenino (la categoría, las categorías)"), ("m", "Masculino (el sector, los sectores)"))
+
 CLAVES = {c.nombre: c for c in (
+    Clave("apariencia.color_primario", "apariencia", "Color principal", tipo="color", defecto="", validar=color_hex,
+          ayuda="Botones y resaltados, en #RRGGBB. Vacío = los colores de Ethercloud. Cada usuario puede elegir otro en Sistema"),
+    Clave("apariencia.color_menu", "apariencia", "Color del menú lateral", tipo="color", defecto="", validar=color_hex,
+          ayuda="Fondo del menú, en #RRGGBB (conviene uno oscuro). Vacío = gris oscuro"),
+    Clave("apariencia.nombre_categoria", "apariencia", "Cómo se llama la categoría de un producto", defecto="Categoría",
+          validar=texto(3, 30), ayuda="En singular, por ejemplo Sector, Rubro o Familia"),
+    Clave("apariencia.nombre_categorias", "apariencia", "En plural", defecto="Categorías", validar=texto(3, 30),
+          ayuda="Por ejemplo Sectores"),
+    Clave("apariencia.genero_categoria", "apariencia", "Género", tipo="opcion", defecto="f", opciones=GENEROS,
+          validar=opcion("f", "m"), ayuda="Para escribir «Nueva categoría» o «Nuevo sector»"),
     Clave("documentos.factura_modo", "documentos", "Factura por defecto", tipo="opcion", defecto="preimpresa",
           opciones=MODOS_FACTURA, validar=opcion(*(v for v, _ in MODOS_FACTURA)),
           ayuda="La que aparece como «Factura» al imprimir una venta; la otra sigue disponible aparte. "
@@ -140,6 +186,19 @@ CLAVES = {c.nombre: c for c in (
           defecto=0.0, validar=decimal_entre(-30, 30), ayuda="Si lo impreso no cae en los casilleros: positivo mueve todo a la derecha"),
     Clave("documentos.ajuste_y_mm", "documentos", "Corrimiento vertical de la factura preimpresa (mm)", tipo="decimal",
           defecto=0.0, validar=decimal_entre(-30, 30), ayuda="Positivo mueve todo hacia abajo"),
+    Clave("documentos.renglones_max", "documentos", "Renglones por venta", tipo="decimal", defecto=10,
+          validar=entero_entre(0, 500),
+          ayuda="Tope de productos distintos en una venta, para que entren en la boleta y la factura preimpresas. "
+                "0 = sin tope"),
+    Clave("timbrado.numero", "numeracion", "N.º de timbrado", defecto="", validar=timbrado_numero,
+          ayuda="El que figura en el talonario de facturas (8 dígitos). Vacío = la factura preimpresa sin numeración"),
+    Clave("timbrado.vigencia_desde", "numeracion", "Vigente desde", tipo="fecha", defecto="", validar=fecha_iso),
+    Clave("timbrado.vigencia_hasta", "numeracion", "Vigente hasta", tipo="fecha", defecto="", validar=fecha_iso,
+          ayuda="El dashboard avisa cuando se acerca; vencido, no deja numerar facturas"),
+    Clave("timbrado.establecimiento", "numeracion", "Establecimiento", defecto="001", validar=codigo_numerico(3),
+          ayuda="Primer grupo del número: 001-…"),
+    Clave("timbrado.punto", "numeracion", "Punto de expedición", defecto="001", validar=codigo_numerico(3),
+          ayuda="Segundo grupo: …-001-…"),
     Clave("fe.api_key", "facturacion_electronica", "API key de SIFEN SIS", secreta=True, entorno="SIFENSIS_API_KEY",
           permiso="sistema.integraciones", validar=texto(10, 200),
           ayuda="Se crea en el portal de SIFEN SIS. El ambiente (SANDBOX, HOMOLOGACION o PRODUCCION) lo define la key"),
@@ -151,6 +210,10 @@ CLAVES = {c.nombre: c for c in (
           ayuda="Uno distinto por cada sistema que emita con el mismo RUC"),
     Clave("fe.plazo_credito", "facturacion_electronica", "Plazo de las ventas a crédito", defecto="30 días",
           entorno="SIFEN_PLAZO_CREDITO", validar=texto(2, 15), ayuda="Se informa en las facturas a crédito"),
+    Clave("seriales.garantia_meses", "seriales", "Meses de garantía", tipo="decimal", defecto=12,
+          validar=entero_entre(0, 120),
+          ayuda="Desde la venta de un producto con serial. La búsqueda de seriales muestra si sigue en garantía. "
+                "0 = sin garantía"),
     Clave("laboratorio.margen", "laboratorio", "Margen de ganancia del laboratorio", tipo="decimal", defecto=0.30,
           entorno="LAB_MARGEN_GANANCIA", validar=decimal_entre(0, 0.95),
           ayuda="Fracción del precio que es ganancia (0,30 = 30 %); el resto es costo"),
@@ -161,6 +224,10 @@ CLAVES = {c.nombre: c for c in (
           permiso="sistema.integraciones", validar=entero_entre(1, 100000),
           ayuda="Para cada token con acceso a clientes (perfil crm-interno, la sincronización del CRM)"),
 )}
+
+
+# Las que se pueden leer sin sesión (la pantalla de login ya sale con los colores de la empresa)
+CLAVES_PUBLICAS = tuple(n for n in CLAVES if n.startswith("apariencia."))
 
 
 # ---------------------------------------------------------------- cifrado
@@ -324,6 +391,10 @@ ETIQUETAS_EXTERNAS = {
     "sifensis.kude": "Diseño del KuDE (SIFEN SIS)", "sifensis.logo": "Logo del KuDE (SIFEN SIS)",
     "sifensis.certificado": "Certificado digital (SIFEN SIS)", "sifensis.correo": "Envío por correo (SIFEN SIS)",
     "sifensis.timbrado": "Timbrado (SIFEN SIS)",
+    # Numeradores (numeracion.py): el último número usado de cada documento
+    "numeracion.nota_pedido": "Última nota de pedido", "numeracion.factura": "Última factura (preimpresa)",
+    "numeracion.recibo": "Último recibo", "numeracion.nota_credito": "Última nota de crédito",
+    "numeracion.remision": "Última nota de remisión",
 }
 # Prueba de conexión por sección (la registra cada módulo, p. ej. facturación electrónica)
 PROBADORES: dict[str, Callable[[Request], Awaitable[dict]]] = {}
@@ -333,13 +404,15 @@ class Cambios(BaseModel):
     valores: dict[str, Any]
 
 
-def crear_router(usuario_desde_jwt: Callable, tiene_algun_permiso: Callable, modulos_activos: set) -> APIRouter:
-    """modulos_activos: el conjunto MODULOS de la instancia (las secciones de un módulo no contratado no
-    se muestran)."""
+def crear_router(usuario_desde_jwt: Callable, tiene_algun_permiso: Callable, modulos_activos: set,
+                 modulo_visible: Optional[Callable[[str], bool]] = None) -> APIRouter:
+    """modulos_activos: el conjunto MODULOS de la instancia. modulo_visible(modulo): si la instancia tiene el
+    módulo (opcional contratado o de la base no ocultado). Las secciones de un módulo que no está no se muestran."""
     router = APIRouter(prefix="/api/configuracion", tags=["configuración"])
+    visible = modulo_visible or (lambda modulo: modulo in modulos_activos)
 
     def visibles() -> dict:
-        return {s: t for s, (t, modulo) in SECCIONES.items() if modulo is None or modulo in modulos_activos}
+        return {s: t for s, (t, modulo) in SECCIONES.items() if modulo is None or visible(modulo)}
 
     async def autenticar(request: Request, db: AsyncSession = Depends(get_db)) -> tuple:
         encabezado = request.headers.get("Authorization", "")
@@ -364,7 +437,8 @@ def crear_router(usuario_desde_jwt: Callable, tiene_algun_permiso: Callable, mod
         return {"factura_modo": modo if modo != "electronica" or "fe" in modulos_activos else "preimpresa",
                 "ciudad_factura": await obtener("documentos.ciudad_factura"),
                 "ajuste_x_mm": await obtener("documentos.ajuste_x_mm"),
-                "ajuste_y_mm": await obtener("documentos.ajuste_y_mm")}
+                "ajuste_y_mm": await obtener("documentos.ajuste_y_mm"),
+                "renglones_max": await obtener("documentos.renglones_max")}
 
     @router.get("")
     async def ver(sesion: tuple = Depends(autenticar)):

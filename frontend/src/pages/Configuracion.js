@@ -8,7 +8,7 @@ import { Badge } from '../components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../components/ui/select';
 import {
-  AlertTriangle, Building2, CheckCircle2, Copy, History, KeyRound, Loader2, Lock, Plug, Puzzle, Save, XCircle,
+  AlertTriangle, Building2, CheckCircle2, Copy, Hash, History, KeyRound, Loader2, Lock, Plug, Puzzle, Save, XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { resolverImagenUrl } from '../lib/imagenes';
@@ -27,6 +27,19 @@ const NOMBRES_MODULOS = {
   crm: 'CRM',
   crm_ia: 'Inteligencia artificial del CRM',
   crm_ads: 'Publicidad (Meta Ads)',
+  compras: 'Compras',
+  seriales: 'Seriales',
+  recibos: 'Recibos y cobranzas',
+  remisiones: 'Remisiones',
+  importar: 'Importar desde Excel',
+  turismo: 'Régimen de turismo',
+};
+// De la base: vienen incluidos y Ether los puede ocultar (MODULOS_OCULTOS)
+const NOMBRES_MODULOS_BASE = {
+  laboratorio: 'Laboratorio',
+  delivery: 'Delivery',
+  funcionarios: 'Funcionarios',
+  flota: 'Flota',
 };
 
 const PERFILES_TOKEN = {
@@ -148,6 +161,20 @@ function Campo({ campo, valor, onCambio, secreto, onSecreto, borrar, onBorrar })
                    onChange={(e) => onSecreto(e.target.value)} />
           )}
         </>
+      ) : campo.tipo === 'color' ? (
+        <div className="flex items-center gap-2">
+          <input type="color" aria-label={campo.etiqueta} disabled={bloqueado}
+                 value={/^#[0-9a-fA-F]{6}$/.test(valor) ? valor : '#000000'} onChange={(e) => onCambio(e.target.value.toUpperCase())}
+                 className="h-9 w-12 cursor-pointer rounded-md border border-input bg-transparent p-1 disabled:opacity-50" />
+          <Input id={campo.clave} value={valor} disabled={bloqueado} placeholder="Vacío = colores de siempre"
+                 onChange={(e) => onCambio(e.target.value)} className="font-mono" />
+          {valor && !bloqueado && (
+            <Button type="button" variant="ghost" size="sm" onClick={() => onCambio('')}>Quitar</Button>
+          )}
+        </div>
+      ) : campo.tipo === 'fecha' ? (
+        <Input id={campo.clave} type="date" value={valor} disabled={bloqueado} onChange={(e) => onCambio(e.target.value)}
+               className="w-48" />
       ) : campo.tipo === 'opcion' ? (
         <select id={campo.clave} value={valor} disabled={bloqueado} onChange={(e) => onCambio(e.target.value)}
                 className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm disabled:opacity-50">
@@ -165,7 +192,7 @@ function Campo({ campo, valor, onCambio, secreto, onSecreto, borrar, onBorrar })
 const valorInicial = (campo) => (campo.valor === null || campo.valor === undefined ? '' : String(campo.valor));
 
 function Seccion({ seccion, onGuardado }) {
-  const { api } = useApp();
+  const { api, recargarMarca } = useApp();
   const [campos, setCampos] = useState(seccion.campos);
   const [valores, setValores] = useState({});
   const [secretos, setSecretos] = useState({});
@@ -202,6 +229,9 @@ function Seccion({ seccion, onGuardado }) {
       reiniciar(r.campos);
       setPrueba(null);
       if (seccion.seccion === 'documentos') olvidarAjustesImpresion();
+      if (seccion.seccion === 'apariencia') {
+        recargarMarca(Object.fromEntries(r.campos.map((c) => [c.clave.split('.')[1], c.valor ?? ''])));
+      }
       toast.success('Guardado');
       onGuardado();
     } catch (e) {
@@ -397,6 +427,11 @@ function Modulos() {
             {nombre}: {modulos[clave] ? 'activo' : 'no contratado'}
           </Badge>
         ))}
+        {Object.entries(NOMBRES_MODULOS_BASE).map(([clave, nombre]) => (
+          <Badge key={clave} variant={modulos[clave] === false ? 'outline' : 'secondary'}>
+            {nombre}: {modulos[clave] === false ? 'oculto' : 'incluido'}
+          </Badge>
+        ))}
       </CardContent>
     </Card>
   );
@@ -430,6 +465,82 @@ function Historial({ version }) {
   );
 }
 
+// ---------------------------------------------------------------- numeradores
+
+// Último número usado de cada documento (backend/numeracion.py). Al empezar a usar el sistema se carga el
+// último del sistema anterior (o del talonario) y el próximo documento sigue desde ahí.
+function Numeradores({ version }) {
+  const { api, empresa } = useApp();
+  const [estado, setEstado] = useState(null);
+  const [valores, setValores] = useState({});
+  const [guardando, setGuardando] = useState(null);
+
+  const aplicar = useCallback((e) => {
+    setEstado(e);
+    setValores(Object.fromEntries(e.tipos.map((t) => [t.clave, t.ultimo === null ? '' : String(t.ultimo)])));
+  }, []);
+  useEffect(() => {
+    if (empresa?.id) api(`/numeracion?empresa_id=${empresa.id}`).then(aplicar).catch((e) => toast.error(e.message));
+  }, [api, empresa?.id, version, aplicar]);
+
+  const guardar = async (t) => {
+    setGuardando(t.clave);
+    try {
+      aplicar(await api(`/numeracion/${t.clave}?empresa_id=${empresa.id}`, {
+        method: 'PUT', body: JSON.stringify({ ultimo: parseInt(valores[t.clave], 10) || 0 }),
+      }));
+      toast.success(`${t.etiqueta}: guardado`);
+    } catch (e) {
+      toast.error(e.message);
+    } finally {
+      setGuardando(null);
+    }
+  };
+
+  if (!estado) return null;
+  return (
+    <Card data-testid="numeradores">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><Hash className="h-5 w-5" />Numeración de documentos</CardTitle>
+        <CardDescription>
+          El último número usado de cada documento. Al empezar, cargá el último del sistema anterior o del talonario:
+          el próximo documento lleva el siguiente. No se puede bajar de un número que ya tiene un documento.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {estado.tipos.map((t) => {
+          const sinTimbrado = t.con_timbrado && t.ultimo === null;
+          const cambio = !sinTimbrado && valores[t.clave] !== String(t.ultimo);
+          return (
+            <div key={t.clave} className="flex flex-wrap items-end gap-3 border-b pb-3 last:border-0" data-testid={`numerador-${t.clave}`}>
+              <div className="min-w-[180px] flex-1">
+                <Label htmlFor={`num-${t.clave}`}>{t.etiqueta}</Label>
+                {sinTimbrado ? (
+                  <p className="text-sm text-muted-foreground mt-2">Cargá el timbrado arriba para numerarla.</p>
+                ) : (
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Próximo: <span className="font-mono">{t.proximo}</span>
+                    {t.minimo > 0 && <> · el último emitido es el {t.minimo}</>}
+                  </p>
+                )}
+              </div>
+              {!sinTimbrado && (
+                <>
+                  <Input id={`num-${t.clave}`} type="number" min={t.minimo || 0} className="w-40 font-mono"
+                         value={valores[t.clave] ?? ''} onChange={(e) => setValores({ ...valores, [t.clave]: e.target.value })} />
+                  <Button variant="outline" size="sm" onClick={() => guardar(t)} disabled={!cambio || guardando === t.clave}>
+                    {guardando === t.clave ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}Guardar
+                  </Button>
+                </>
+              )}
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
 // ---------------------------------------------------------------- página
 
 const Configuracion = () => {
@@ -455,7 +566,12 @@ const Configuracion = () => {
         </div>
       )}
       {hasPermission('sistema.configurar') && <DatosEmpresa />}
-      {config?.secciones.map((s) => <Seccion key={s.seccion} seccion={s} onGuardado={alGuardar} />)}
+      {config?.secciones.map((s) => (
+        <React.Fragment key={s.seccion}>
+          <Seccion seccion={s} onGuardado={alGuardar} />
+          {s.seccion === 'numeracion' && hasPermission('sistema.configurar') && <Numeradores version={version} />}
+        </React.Fragment>
+      ))}
       {hasPermission('sistema.integraciones') && modulos.fe && <CuentaSifenSis key={version} />}
       {hasPermission('sistema.integraciones') && <TokensIntegracion />}
       <Modulos />
