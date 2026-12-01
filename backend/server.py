@@ -62,6 +62,7 @@ import importar
 import recibos
 import notas_credito
 import libro_ventas
+import remisiones
 from fiscal import catalogos as catalogos_fiscales
 from fiscal.constructor import ruc_con_dv
 from fiscal.puerto import DocumentoInvalido
@@ -218,6 +219,7 @@ RUTAS_DE_MODULO_OPCIONAL = {
     "seriales": ("/seriales",),
     "importar": ("/importar",),
     "recibos": ("/recibos", "/cobranzas", "/notas-credito", "/ventas/{venta_id}/devolvible"),
+    "remisiones": ("/remisiones",),
 }
 
 def seriales_activo() -> bool:
@@ -8764,6 +8766,11 @@ if "recibos" in MODULOS_ACTIVOS:
         ("notas_credito.ver", "Ver notas de crédito"),
         ("notas_credito.crear", "Emitir notas de crédito (devoluciones y ajustes sobre una venta)"),
     ]
+if "remisiones" in MODULOS_ACTIVOS:
+    PERMISOS_REQUERIDOS += [
+        ("remisiones.ver", "Ver notas de remisión"),
+        ("remisiones.crear", "Emitir notas de remisión (traslado de mercadería)"),
+    ]
 if "importar" in MODULOS_ACTIVOS:
     PERMISOS_REQUERIDOS += [
         ("importar.usar", "Importar productos, clientes y saldos desde Excel"),
@@ -9019,6 +9026,7 @@ api_router.include_router(notas_credito.crear_router(get_current_usuario, today_
                                                      _restore_entrada_fifo, _recalculate_precio_costo_fifo,
                                                      seriales_activo, _documento_cliente))
 api_router.include_router(libro_ventas.crear_router(_documento_cliente))
+api_router.include_router(remisiones.crear_router(get_current_usuario, today_paraguay))
 app.include_router(public_router)
 app.include_router(api_router)
 # API de integración para el CRM y el bot (integracion.py): autenticación y permisos propios

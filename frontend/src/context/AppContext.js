@@ -28,6 +28,7 @@ const ROUTE_PERMISSIONS = {
   '/importar': 'importar.usar',
   '/recibos': 'recibos.ver',
   '/libro-ventas': ['libro_ventas.ver', 'reportes.ver'],
+  '/remisiones': ['remisiones.ver', 'remisiones.crear'],
   '/notas-credito': ['notas_credito.ver', 'notas_credito.crear'],
   '/clientes': 'clientes.ver',
   '/funcionarios': 'funcionarios.ver',

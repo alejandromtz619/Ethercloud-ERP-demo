@@ -43,7 +43,7 @@ import {
 } from '../components/ui/dialog';
 import { 
   History, Search, Filter, Printer, FileText, Receipt, Eye, 
-  Loader2, Calendar, DollarSign, User, XCircle, Edit, FileSpreadsheet, Check, ChevronsUpDown, X, FileMinus
+  Loader2, Calendar, DollarSign, User, XCircle, Edit, FileSpreadsheet, Check, ChevronsUpDown, X, FileMinus, ClipboardList
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -653,6 +653,12 @@ setTimeout(fetchVentas, 100);
                             <Button variant="ghost" size="icon" title="Nota de crédito" onClick={() => navigate(`/notas-credito?venta=${venta.id}`)}
                                     data-testid={`nc-desde-${venta.id}`}>
                               <FileMinus className="h-4 w-4" />
+                            </Button>
+                          )}
+                          {venta.estado === 'CONFIRMADA' && modulos?.remisiones === true && hasPermission('remisiones.crear') && (
+                            <Button variant="ghost" size="icon" title="Nota de remisión" onClick={() => navigate(`/remisiones?venta=${venta.id}`)}
+                                    data-testid={`rem-desde-${venta.id}`}>
+                              <ClipboardList className="h-4 w-4" />
                             </Button>
                           )}
                           {venta.estado !== 'ANULADA' && userPermisos.includes('ventas.anular') && (

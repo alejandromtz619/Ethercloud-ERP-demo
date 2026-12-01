@@ -990,3 +990,49 @@ class NotaCreditoItem(Base):
     seriales = Column(JSON, nullable=True)
 
     nota = relationship("NotaCredito", back_populates="items")
+
+
+# ==================== REMISIONES (módulo remisiones) ====================
+class Remision(Base):
+    """Nota de remisión: documento para trasladar mercadería, desde una venta o suelta. No mueve stock (el
+    stock lo mueve la venta); guarda los datos del traslado tal como se imprimieron."""
+    __tablename__ = "remisiones"
+    __table_args__ = (Index("uq_remisiones_numero", "empresa_id", "numero", unique=True),)
+
+    id = Column(Integer, primary_key=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False, index=True)
+    numero = Column(String(20), nullable=False)                 # 001-001-0000001 (talonario) o REM-0000001
+    timbrado = Column(String(20), nullable=True)
+    venta_id = Column(Integer, ForeignKey("ventas.id"), nullable=True, index=True)
+    destinatario = Column(String(255), nullable=False)
+    destinatario_doc = Column(String(60), nullable=True)
+    motivo = Column(String(60), nullable=False)
+    fecha_inicio = Column(Date, nullable=False)
+    fecha_fin = Column(Date, nullable=True)
+    partida = Column(String(300), nullable=True)
+    llegada = Column(String(300), nullable=False)
+    transportista = Column(String(255), nullable=True)
+    transportista_ruc = Column(String(30), nullable=True)
+    vehiculo_id = Column(Integer, ForeignKey("vehiculos.id"), nullable=True)
+    vehiculo = Column(String(120), nullable=True)               # como se imprimió (tipo y chapa)
+    chofer = Column(String(255), nullable=False)
+    chofer_ci = Column(String(30), nullable=True)
+    usuario_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+    creado_en = Column(DateTime(timezone=True), default=now_paraguay, index=True)
+
+    items = relationship("RemisionItem", back_populates="remision", cascade="all, delete-orphan",
+                         order_by="RemisionItem.id")
+
+
+class RemisionItem(Base):
+    __tablename__ = "remision_items"
+
+    id = Column(Integer, primary_key=True)
+    remision_id = Column(Integer, ForeignKey("remisiones.id", ondelete="CASCADE"), nullable=False, index=True)
+    producto_id = Column(Integer, ForeignKey("productos.id"), nullable=True)
+    codigo = Column(String(100), nullable=True)
+    descripcion = Column(String(255), nullable=False)
+    cantidad = Column(Integer, nullable=False)
+    seriales = Column(JSON, nullable=True)
+
+    remision = relationship("Remision", back_populates="items")

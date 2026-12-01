@@ -145,7 +145,9 @@ Traefik da prioridad a la regla más específica: `/api` va al backend aunque el
    elegir seriales: alcanza con `ventas.crear`. Cobranzas: `recibos.ver` y `recibos.crear` a quien cobra,
    `recibos.anular` sólo a quien puede deshacer un cobro. Notas de crédito: `notas_credito.ver` y
    `notas_credito.crear`. Con timbrado, las NC se numeran con su talonario (Configuración › Numeración: cargar
-   el último N.º de NC usado); sin timbrado, con un número interno.
+   el último N.º de NC usado); sin timbrado, con un número interno. Remisiones: `remisiones.ver` y
+   `remisiones.crear` (también numeradas con su talonario si hay timbrado). Libro de ventas: `libro_ventas.ver`
+   al contador (o `reportes.ver`).
 7. *Importar Excel* (módulo `importar`, permiso `importar.usar`): cargar en este orden **productos** (con su
    stock: "Reemplazar por el del Excel"), **clientes** y **saldos de clientes** (lo que deben hoy, una fila por
    factura). Cada importación lee la planilla tal como está, propone las columnas y corre primero un

@@ -35,6 +35,11 @@ PERMISOS_POR_RUTA = {
     ('POST', '/recibos'): ('recibos.crear',),
     ('GET', '/recibos/{recibo_id}'): ('recibos.ver', 'recibos.crear'),
     ('POST', '/recibos/{recibo_id}/anular'): ('recibos.anular',),
+    # Notas de remisión (módulo remisiones, remisiones.py)
+    ('GET', '/remisiones'): ('remisiones.ver', 'remisiones.crear'),
+    ('POST', '/remisiones'): ('remisiones.crear',),
+    ('GET', '/remisiones/desde-venta/{venta_id}'): ('remisiones.crear',),
+    ('GET', '/remisiones/{remision_id}'): ('remisiones.ver', 'remisiones.crear'),
     # Libro de ventas (libro_ventas.py)
     ('GET', '/libro-ventas'): ('libro_ventas.ver', 'reportes.ver'),
     ('GET', '/libro-ventas/excel'): ('libro_ventas.ver', 'reportes.ver'),
@@ -207,7 +212,7 @@ PERMISOS_POR_RUTA = {
     ('GET', '/usuarios/{usuario_id}/permisos'): (),
     ('DELETE', '/usuarios/{usuario_id}/roles/{rol_id}'): None,
     ('POST', '/usuarios/{usuario_id}/roles/{rol_id}'): None,
-    ('GET', '/vehiculos'): ('delivery.ver', 'flota.ver', 'ventas.crear', 'ventas.ver'),
+    ('GET', '/vehiculos'): ('delivery.ver', 'flota.ver', 'remisiones.crear', 'ventas.crear', 'ventas.ver'),
     ('POST', '/vehiculos'): ('flota.gestionar',),
     ('DELETE', '/vehiculos/{vehiculo_id}'): ('flota.gestionar',),
     ('PUT', '/vehiculos/{vehiculo_id}'): ('flota.gestionar',),
