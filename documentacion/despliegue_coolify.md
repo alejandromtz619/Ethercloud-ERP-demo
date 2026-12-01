@@ -142,7 +142,8 @@ Traefik da prioridad a la regla más específica: `/api` va al backend aunque el
 6. *Permisos*: los permisos de los módulos (`compras.ver`, `compras.crear`...) los tiene el administrador desde el
    primer arranque; a los demás roles se les asignan acá (por ejemplo, `compras.ver` y `compras.crear` a quien
    recibe la mercadería, `seriales.ver` a quien atiende garantías). La venta no necesita un permiso aparte para
-   elegir seriales: alcanza con `ventas.crear`.
+   elegir seriales: alcanza con `ventas.crear`. Cobranzas: `recibos.ver` y `recibos.crear` a quien cobra,
+   `recibos.anular` sólo a quien puede deshacer un cobro.
 7. *Importar Excel* (módulo `importar`, permiso `importar.usar`): cargar en este orden **productos** (con su
    stock: "Reemplazar por el del Excel"), **clientes** y **saldos de clientes** (lo que deben hoy, una fila por
    factura). Cada importación lee la planilla tal como está, propone las columnas y corre primero un

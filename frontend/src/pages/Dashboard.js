@@ -14,15 +14,20 @@ import {
 } from '../components/ui/select';
 import { 
   ShoppingCart, TrendingUp, Package, Truck, AlertTriangle, 
-  DollarSign, ArrowUp, ArrowDown, Calendar
+  DollarSign, ArrowUp, ArrowDown, Calendar, HandCoins
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line } from 'recharts';
 import { cn } from '../lib/utils';
 import { useModulos, moduloBaseActivo } from '../lib/modulos';
 
 const Dashboard = () => {
   const { api, empresa } = useApp();
-  const deliveryActivo = moduloBaseActivo(useModulos(), 'delivery');
+  const modulos = useModulos();
+  const deliveryActivo = moduloBaseActivo(modulos, 'delivery');
+  const recibosActivo = modulos?.recibos === true;
+  const navigate = useNavigate();
+  const [cobranzas, setCobranzas] = useState(null);
   const [stats, setStats] = useState(null);
   const [alertas, setAlertas] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -52,6 +57,12 @@ const Dashboard = () => {
     
     fetchData();
   }, [empresa?.id, api]);
+
+  // Cobros vencidos (módulo recibos)
+  useEffect(() => {
+    if (!empresa?.id || !recibosActivo) return;
+    api(`/cobranzas/resumen?empresa_id=${empresa.id}`).then(setCobranzas).catch(() => setCobranzas(null));
+  }, [empresa?.id, api, recibosActivo]);
 
   // Fetch ventas según período seleccionado
   useEffect(() => {
@@ -175,6 +186,23 @@ const Dashboard = () => {
             </div>
           </CardContent>
         </Card>
+
+        {recibosActivo && cobranzas && (
+          <Card className="card-hover cursor-pointer" onClick={() => navigate('/recibos')} data-testid="dashboard-cobros-vencidos">
+            <CardContent className="p-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-sm text-muted-foreground">Cobros vencidos</p>
+                  <p className={cn('text-2xl font-bold font-mono-data', cobranzas.vencido > 0 && 'text-red-600')}>{formatCurrency(cobranzas.vencido)}</p>
+                  <p className="text-xs text-muted-foreground mt-1">{cobranzas.clientes_vencidos} clientes · por cobrar {formatCurrency(cobranzas.por_cobrar)}</p>
+                </div>
+                <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-900/30 flex items-center justify-center">
+                  <HandCoins className="h-6 w-6 text-red-600 dark:text-red-400" />
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         {deliveryActivo && (
           <Card className="card-hover">

@@ -59,6 +59,7 @@ import configuracion
 import compras
 import seriales
 import importar
+import recibos
 from fiscal import catalogos as catalogos_fiscales
 from fiscal.constructor import ruc_con_dv
 from fiscal.puerto import DocumentoInvalido
@@ -214,6 +215,7 @@ RUTAS_DE_MODULO_OPCIONAL = {
     "compras": ("/compras",),
     "seriales": ("/seriales",),
     "importar": ("/importar",),
+    "recibos": ("/recibos", "/cobranzas"),
 }
 
 def seriales_activo() -> bool:
@@ -8740,6 +8742,12 @@ if "compras" in MODULOS_ACTIVOS:
         ("compras.ver", "Ver compras (facturas de proveedores)"),
         ("compras.crear", "Registrar compras: suman stock y, a crédito, la deuda con el proveedor"),
     ]
+if "recibos" in MODULOS_ACTIVOS:
+    PERMISOS_REQUERIDOS += [
+        ("recibos.ver", "Ver cuentas por cobrar y recibos"),
+        ("recibos.crear", "Cobrar: emitir recibos de dinero"),
+        ("recibos.anular", "Anular recibos (las facturas vuelven a quedar pendientes)"),
+    ]
 if "importar" in MODULOS_ACTIVOS:
     PERMISOS_REQUERIDOS += [
         ("importar.usar", "Importar productos, clientes y saldos desde Excel"),
@@ -8990,6 +8998,7 @@ api_router.include_router(compras.crear_router(get_current_usuario, registrar_en
 api_router.include_router(seriales.crear_router(get_current_usuario, today_paraguay))
 api_router.include_router(importar.crear_router(get_current_usuario, registrar_entrada_stock, _consume_entrada_fifo,
                                                 nuevo_ean_interno, today_paraguay))
+api_router.include_router(recibos.crear_router(get_current_usuario, today_paraguay, numero_a_letras))
 app.include_router(public_router)
 app.include_router(api_router)
 # API de integración para el CRM y el bot (integracion.py): autenticación y permisos propios

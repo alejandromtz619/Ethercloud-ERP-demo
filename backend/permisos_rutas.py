@@ -28,6 +28,13 @@ PERMISOS_POR_RUTA = {
     ('GET', '/compras/renglones'): ('compras.ver',),
     ('GET', '/compras/producto'): ('compras.crear',),
     ('GET', '/compras/{compra_id}'): ('compras.ver',),
+    # Cobranzas y recibos (módulo recibos, recibos.py). El resumen va al dashboard.
+    ('GET', '/cobranzas/cuentas'): ('recibos.ver', 'recibos.crear'),
+    ('GET', '/cobranzas/resumen'): ('recibos.ver', 'dashboard.ver'),
+    ('GET', '/recibos'): ('recibos.ver',),
+    ('POST', '/recibos'): ('recibos.crear',),
+    ('GET', '/recibos/{recibo_id}'): ('recibos.ver', 'recibos.crear'),
+    ('POST', '/recibos/{recibo_id}/anular'): ('recibos.anular',),
     # Importar desde Excel (módulo importar, importar.py)
     ('GET', '/importar/campos'): ('importar.usar',),
     ('POST', '/importar/leer'): ('importar.usar',),

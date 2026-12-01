@@ -909,3 +909,40 @@ class ProductoSerial(Base):
     vendido_en = Column(Date, nullable=True)                                           # arranque de la garantía
     usuario_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)            # quien lo cargó
     creado_en = Column(DateTime(timezone=True), default=now_paraguay)
+
+
+# ==================== RECIBOS (módulo recibos) ====================
+class Recibo(Base):
+    """Recibo de dinero numerado: un cobro que se reparte entre una o varias facturas a crédito del cliente.
+    Cada parte (ReciboAplicacion) es un PagoCredito del crédito, como un pago de los de siempre."""
+    __tablename__ = "recibos"
+    __table_args__ = (Index("uq_recibos_numero", "empresa_id", "numero", unique=True),)
+
+    id = Column(Integer, primary_key=True)
+    empresa_id = Column(Integer, ForeignKey("empresas.id"), nullable=False, index=True)
+    numero = Column(Integer, nullable=False)
+    cliente_id = Column(Integer, ForeignKey("clientes.id"), nullable=False, index=True)
+    fecha = Column(DateTime(timezone=True), default=now_paraguay, index=True)
+    forma_pago = Column(String(20), nullable=False)            # EFECTIVO | TRANSFERENCIA | CHEQUE | TARJETA
+    referencia = Column(String(120), nullable=True)            # N.º de transferencia o banco y cheque
+    total = Column(Numeric(15, 2), nullable=False)
+    observacion = Column(Text, nullable=True)
+    usuario_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True)
+    anulado = Column(Boolean, nullable=False, default=False, server_default=false())
+    anulado_en = Column(DateTime(timezone=True), nullable=True)
+    motivo_anulacion = Column(String(500), nullable=True)
+
+    aplicaciones = relationship("ReciboAplicacion", back_populates="recibo", cascade="all, delete-orphan",
+                                order_by="ReciboAplicacion.id")
+
+
+class ReciboAplicacion(Base):
+    __tablename__ = "recibo_aplicaciones"
+
+    id = Column(Integer, primary_key=True)
+    recibo_id = Column(Integer, ForeignKey("recibos.id", ondelete="CASCADE"), nullable=False, index=True)
+    credito_id = Column(Integer, ForeignKey("creditos_clientes.id"), nullable=False, index=True)
+    pago_id = Column(Integer, ForeignKey("pagos_creditos.id", ondelete="SET NULL"), nullable=True)
+    monto = Column(Numeric(15, 2), nullable=False)
+
+    recibo = relationship("Recibo", back_populates="aplicaciones")
