@@ -23,6 +23,7 @@ import time
 from collections import defaultdict
 import shutil
 import asyncio
+import sys
 import functools
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
@@ -8401,6 +8402,15 @@ async def startup():
                 await candado.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": CANDADO_ARRANQUE})
     await _avisos_de_configuracion()
     _iniciar_facturacion_electronica()
+    _poblar_demo_si_corresponde()
+
+def _poblar_demo_si_corresponde():
+    """Sólo en la instancia de demo (ver poblar_demo.es_instancia_demo): la llena una vez con datos
+    inventados, en segundo plano, sin demorar el arranque."""
+    import poblar_demo
+    if 'postgresql' not in str(engine.url) or not poblar_demo.es_instancia_demo(cors_origins):
+        return
+    app.state.tarea_poblar = asyncio.create_task(poblar_demo.poblar_al_arrancar(sys.modules[__name__], logger))
 
 async def _avisos_de_configuracion():
     async with async_session_maker() as db:

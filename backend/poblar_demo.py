@@ -3,6 +3,10 @@ Datos de prueba para la DEMO del ERP (demo-erp.ethercloud.co): una pinturería y
 varios meses de historia, para que todas las pantallas se vean con movimiento (dashboard, B.I., reportes,
 historial, stock, créditos, delivery, flota, sueldos, gastos, presupuestos, facturas agrupadas, laboratorio).
 
+Corre solo al arrancar la API cuando CORS_ORIGINS es únicamente https://demo-erp.ethercloud.co (en segundo
+plano, un solo proceso, una sola vez). Los usuarios nuevos quedan con contraseña aleatoria que no se muestra:
+se cambia en Usuarios. A mano (muestra las contraseñas):
+
     python poblar_demo.py --confirmar-demo                  (en la terminal del backend, en Coolify)
     opcionales: --empresa-id N  (por defecto, la primera)  --meses 6  --semilla 2026  --otra-vez
 
@@ -189,9 +193,10 @@ esquemas = None  # schemas (se importa en main, después de leer los argumentos)
 
 
 class Poblador:
-    def __init__(self, s, db_factory, empresa_id: int, meses: int, semilla: int):
+    def __init__(self, s, db_factory, empresa_id: int, meses: int, semilla: int, aviso=print):
         self.s = s                      # módulo server (funciones y modelos de la API)
         self.sesion = db_factory
+        self.aviso = aviso
         self.empresa_id = empresa_id
         self.rnd = random.Random(semilla)
         self.hoy = datetime.now(PY).date()
@@ -213,7 +218,7 @@ class Poblador:
                                       .where(m.Usuario.empresa_id == self.empresa_id, m.Usuario.activo == True)
                                       .order_by(m.Usuario.id))).scalars().first()
             if admin is None:
-                sys.exit("La empresa no tiene usuarios: hacé el alta (/alta) antes de poblar la demo")
+                raise NoSePuede("La empresa no tiene usuarios: hacé el alta (/alta) antes de poblar la demo")
             self.admin_id = admin.id
 
             # Usuarios de la demo (contraseña aleatoria: se muestra al final)
@@ -605,7 +610,7 @@ class Poblador:
                 await self.sueldos(db, dia)
                 await db.commit()
             if n % 15 == 0:
-                print(f"  {dia:%d/%m/%Y}: {self.resumen.get('ventas', 0)} ventas hasta ahora", flush=True)
+                self.aviso(f"  {dia:%d/%m/%Y}: {self.resumen.get('ventas', 0)} ventas hasta ahora")
 
     # ---------------------------------------------------------------- toques finales
     async def finales(self):
@@ -665,6 +670,70 @@ class Poblador:
             await db.commit()
 
 
+class NoSePuede(Exception):
+    """La base no está en condiciones de poblarse (sin alta, o ya poblada)."""
+
+
+async def poblar(s, sesion, empresa_id=None, meses=6, semilla=2026, otra_vez=False, aviso=print) -> Poblador:
+    """Llena la empresa (por defecto, la primera) con la historia inventada. s es el módulo server."""
+    global esquemas
+    import schemas as esquemas
+    async with sesion() as db:
+        empresa = (await db.get(s.Empresa, empresa_id) if empresa_id else
+                   (await db.execute(s.select(s.Empresa).order_by(s.Empresa.id))).scalars().first())
+        if empresa is None:
+            raise NoSePuede("No hay empresa: hacé el alta (/alta) antes de poblar la demo")
+        if await db.get(s.AjusteSistema, MARCA) and not otra_vez:
+            raise NoSePuede("La demo ya fue poblada (ajuste demo.poblada). Para agregar otra tanda: --otra-vez")
+        if otra_vez:
+            await db.execute(s.delete(s.AjusteSistema).where(s.AjusteSistema.clave == MARCA))
+            await db.commit()
+        empresa_id, nombre = empresa.id, empresa.nombre
+    aviso(f"Poblando «{nombre}» (empresa {empresa_id}) con {meses} meses de historia...")
+    poblador = Poblador(s, sesion, empresa_id, meses, semilla, aviso)
+    await poblador.maestros()
+    await poblador.historia()
+    await poblador.finales()
+    return poblador
+
+
+# ------------------------------------------------------------------ al arrancar la API de la demo
+# main se despliega también en instancias de clientes: el poblado automático sólo corre si el backend
+# atiende al frontend de la demo (CORS_ORIGINS), y una sola vez (marca demo.poblada).
+HOST_DEMO = "demo-erp.ethercloud.co"
+CANDADO_POBLAR = 7_311_002_027
+
+
+def es_instancia_demo(cors_origins: str) -> bool:
+    from urllib.parse import urlparse
+    hosts = {urlparse(o.strip()).hostname for o in cors_origins.split(",") if o.strip()}
+    return hosts == {HOST_DEMO}
+
+
+async def poblar_al_arrancar(s, logger):
+    """Corre en segundo plano al iniciar la API de la demo. Con varios procesos, lo hace uno solo."""
+    from sqlalchemy import text
+    from database import async_session_maker
+    try:
+        async with s.engine.connect() as candado:
+            tomado = (await candado.execute(text("SELECT pg_try_advisory_lock(:k)"), {"k": CANDADO_POBLAR})).scalar()
+            if not tomado:
+                return
+            try:
+                async with async_session_maker() as db:
+                    if await db.get(s.AjusteSistema, MARCA):
+                        return
+                poblador = await poblar(s, async_session_maker, aviso=lambda t: logger.info("Demo: %s", t.strip()))
+                logger.info("Demo poblada: %s. Usuarios nuevos (contraseña: cambiarla en Usuarios): %s",
+                            ", ".join(f"{k} {n}" for k, n in poblador.resumen.items()), ", ".join(poblador.claves) or "ninguno")
+            finally:
+                await candado.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": CANDADO_POBLAR})
+    except NoSePuede as e:
+        logger.warning("Demo sin poblar: %s", e)
+    except Exception:
+        logger.exception("Falló el poblado automático de la demo")
+
+
 async def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--confirmar-demo", action="store_true", help="Confirma que es la instancia de DEMO")
@@ -676,27 +745,15 @@ async def main():
     if not args.confirmar_demo:
         sys.exit("Esto llena la base con datos INVENTADOS. Sólo para la instancia de demo: python poblar_demo.py --confirmar-demo")
 
-    global esquemas
-    import schemas as esquemas
     import server as s  # las mismas funciones y modelos que la API
     from database import async_session_maker
 
     await s._preparar_base()
-    async with async_session_maker() as db:
-        empresa = (await db.get(s.Empresa, args.empresa_id) if args.empresa_id else
-                   (await db.execute(s.select(s.Empresa).order_by(s.Empresa.id))).scalars().first())
-        if empresa is None:
-            sys.exit("No hay empresa: hacé el alta (/alta) antes de poblar la demo")
-        if await db.get(s.AjusteSistema, MARCA) and not args.otra_vez:
-            sys.exit("La demo ya fue poblada (ajuste demo.poblada). Para agregar otra tanda: --otra-vez")
-        if args.otra_vez:
-            await db.execute(s.delete(s.AjusteSistema).where(s.AjusteSistema.clave == MARCA))
-            await db.commit()
-    print(f"Poblando «{empresa.nombre}» (empresa {empresa.id}) con {args.meses} meses de historia...", flush=True)
-    poblador = Poblador(s, async_session_maker, empresa.id, args.meses, args.semilla)
-    await poblador.maestros()
-    await poblador.historia()
-    await poblador.finales()
+    try:
+        poblador = await poblar(s, async_session_maker, args.empresa_id, args.meses, args.semilla, args.otra_vez,
+                                aviso=lambda t: print(t, flush=True))
+    except NoSePuede as e:
+        sys.exit(str(e))
     print("\nListo:")
     for clave, n in poblador.resumen.items():
         print(f"  {clave}: {n}")
