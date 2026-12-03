@@ -120,8 +120,8 @@ def _condicion(tipo_pago: str, total: Decimal, plazo_credito: str, cheque: Optio
     if tipo_pago == "CREDITO":
         return {"tipo": 2, "credito": {"tipo": 1, "plazo": plazo_credito}}
     if tipo_pago == "VARIOS":  # factura agrupada de boletas pagadas de distintas formas
-        return {"tipo": 1, "entregas": [{"tipo": 99, "tipoDescripcion": "Pagos varios", "monto": str(total), "moneda": "PYG"}]}
-    entrega = {"tipo": FORMA_DE_PAGO.get(tipo_pago, 1), "monto": str(total), "moneda": "PYG"}
+        return {"tipo": 1, "entregas": [{"tipo": 99, "tipoDescripcion": "Pagos varios", "monto": int(total), "moneda": "PYG"}]}
+    entrega = {"tipo": FORMA_DE_PAGO.get(tipo_pago, 1), "monto": int(total), "moneda": "PYG"}
     if entrega["tipo"] == 3:  # el ERP no registra la marca de la tarjeta
         entrega["infoTarjeta"] = {"tipo": 99, "tipoDescripcion": "No especificada", "medioPago": 1}
     elif entrega["tipo"] == 2:

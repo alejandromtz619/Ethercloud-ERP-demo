@@ -141,7 +141,8 @@ export default function PanelFacturaElectronica({ ventaId, grupalId, onCambio })
     }
   };
 
-  // El KuDE lo genera el proveedor: se pide con la sesión y se abre en el visor de PDF para imprimir
+  // El KuDE (PDF) lo arma el ERP con los datos de SIFEN SIS: se pide con la sesión y se abre en el visor de PDF
+  // para imprimir. Fuera de producción sale con la marca "documento de prueba".
   const imprimir = async (formato, doc = documento) => {
     const ventana = window.open('', '_blank');
     try {

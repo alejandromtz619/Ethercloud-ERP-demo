@@ -118,10 +118,18 @@ class SifenSis:
         return self._evento((await self._pedir("POST", "/de/evento/inutilizacion", json=cuerpo)).json())
 
     async def descargar(self, cdc: str, formato: str) -> bytes:
-        if formato == "xml":
-            return (await self._pedir("GET", f"/de/{cdc}/xml")).content
-        params = {} if formato == "a4" else {"formato": formato}
-        return (await self._pedir("GET", f"/de/{cdc}/kude", params=params)).content
+        """XML firmado. El KuDE ya no se descarga: ver datos_kude."""
+        if formato != "xml":
+            raise ValueError("SIFEN SIS ya no entrega el KuDE en PDF: usar datos_kude y fiscal.kude")
+        return (await self._pedir("GET", f"/de/{cdc}/xml")).content
+
+    async def datos_kude(self, cdc: str) -> dict:
+        """Datos del KuDE (desde la 1.9.0 el proveedor responde JSON en lugar del PDF): emisor, receptor, ítems,
+        totales formateados, qrUrl y el diseño de la empresa. El PDF lo arma fiscal.kude."""
+        r = await self._pedir("GET", f"/de/{cdc}/kude")
+        if "json" not in r.headers.get("content-type", "json"):
+            raise ProveedorNoDisponible("SIFEN SIS no devolvió los datos del KuDE (respuesta inesperada)")
+        return r.json()
 
     # ---- cuenta y configuración de la empresa en SIFEN SIS ----
     async def cuenta(self) -> dict:
@@ -136,8 +144,9 @@ class SifenSis:
 
     async def vista_previa_kude(self, formato: str, diseno: dict) -> tuple[bytes, str]:
         """PDF de un documento de ejemplo con el diseño (sin guardarlo) y qué datos son ficticios."""
+        # Desde la 1.9.0 el proveedor sólo tiene A4 (un ticket responde 400); el ticket lo arma el ERP
         r = await self._pedir("POST", "/config/kude/preview",
-                              json={"tipoDocumento": 1, "formato": formato, "salida": "pdf", "diseno": diseno})
+                              json={"tipoDocumento": 1, "formato": "a4", "salida": "pdf", "diseno": diseno})
         return r.content, r.headers.get("X-Kude-Datos-Ejemplo", "")
 
     async def ver_logo(self):

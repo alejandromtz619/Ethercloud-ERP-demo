@@ -32,7 +32,7 @@ class SifenFalso:
         self.kude = {"colorPrimario": "#114E4C", "mostrarQr": True, "textoPie": ""}
         self.logo = None
         self.cert = {"vigente": True, "validoHasta": "2036-10-02T15:20:38", "diasParaVencer": 3636}
-        self.correo = {"envioActivo": False, "nombreRemitente": "", "responderA": "", "adjuntarXml": False}
+        self.correo = {"envioActivo": False, "nombreRemitente": "", "responderA": "", "enviarEnPruebas": False}
         self.timbrados = [{"ambiente": "HOMOLOGACION", "numero": "12345678", "fechaInicio": "2026-09-01"}]
         self.correos_de_prueba = []
 
@@ -134,8 +134,59 @@ class SifenFalso:
 
     async def descargar(self, cdc: str, formato: str) -> bytes:
         self._verificar("descargar")
+        if formato != "xml":
+            raise ValueError("SIFEN SIS ya no entrega el KuDE en PDF")
         self._por_cdc(cdc)
-        return (b"<xml/>" if formato == "xml" else b"%PDF-1.4 KuDE falso ") + cdc.encode()
+        return b"<xml/>" + cdc.encode()
+
+    async def datos_kude(self, cdc: str) -> dict:
+        """Como GET /de/{cdc}/kude de SIFEN SIS 1.9: los datos del XML con los montos formateados."""
+        self._verificar("datos_kude")
+        (tipo, est, punto, numero), doc = self._por_cdc(cdc)
+        data = doc["data"]
+
+        def gs(valor) -> str:
+            return f"{int(Decimal(str(valor))):,}".replace(",", ".")
+
+        items, tot = [], {0: Decimal(0), 5: Decimal(0), 10: Decimal(0)}
+        for i in data.get("items", []):
+            valor = Decimal(str(i["cantidad"])) * (Decimal(str(i["precioUnitario"])) - Decimal(str(i.get("descuento", 0))))
+            tot[i["iva"]] += valor
+            item = {"codigo": i["codigo"], "descripcion": i["descripcion"], "unidadMedida": "UNI",
+                    "cantidad": str(i["cantidad"]), "precioUnitario": gs(i["precioUnitario"]), "descuento": "0"}
+            if tipo == 1:
+                item.update({f"subtotal{k}": (gs(valor) if i["iva"] == t else "") for k, t in
+                             (("Exenta", 0), ("Iva5", 5), ("Iva10", 10))})
+            else:
+                item["valorVenta"] = gs(valor)
+            items.append(item)
+        cliente = data.get("cliente") or {}
+        ruc = (cliente.get("ruc") or "").split("-")
+        iva5, iva10 = (tot[5] / 21).quantize(Decimal("1")), (tot[10] / 11).quantize(Decimal("1"))
+        condicion = (data.get("condicion") or {}).get("tipo", 1)
+        return {
+            "tipoDocumento": tipo, "establecimiento": est, "puntoExpedicion": punto, "numeroDocumento": f"{numero:07d}",
+            "tipoDocumentoNombre": {1: "FACTURA ELECTRÓNICA", 5: "NOTA DE CRÉDITO ELECTRÓNICA"}.get(tipo, "DOCUMENTO ELECTRÓNICO"),
+            "cdc": cdc, "estado": doc["estado"], "fechaEmision": "18/10/2026", "horaEmision": "10:00:00",
+            "timbrado": "12345678", "fechaInicioVigencia": "01/09/2026", "codigoSeguridad": "123456789",
+            "emisor": {"razonSocial": "EMPRESA DE PRUEBA S.A.", "nombreFantasia": None, "ruc": "99434715", "dv": 4,
+                       "direccion": "Avda. Mcal. López 1234", "ciudad": "ASUNCIÓN", "telefono": "021000000",
+                       "email": "info@prueba.com.py", "sucursal": "Casa matriz", "actividadEconomica": "Comercio al por menor"},
+            "receptor": {"nombre": cliente.get("razonSocial"), "ruc": ruc[0] if cliente.get("contribuyente") else None,
+                         "dv": ruc[1] if cliente.get("contribuyente") and len(ruc) > 1 else None,
+                         "documentoNumero": cliente.get("documentoNumero"), "direccion": cliente.get("direccion"),
+                         "ciudad": None, "telefono": cliente.get("telefono"), "email": cliente.get("email")},
+            "condicionOperacion": condicion, "condicionNombre": "Contado" if condicion == 1 else "Crédito",
+            "cuota": ((data.get("condicion") or {}).get("credito") or {}).get("plazo"),
+            "monedaNombre": "Guaraní", "tipoCambio": None, "tipoOperacion": "B2B - Venta de bienes/servicios",
+            "documentoAsociado": (data.get("documentoAsociado") or {}).get("cdc"),
+            "motivoEmision": "Devolución" if tipo == 5 else None, "observacion": data.get("observacion"),
+            "items": items, "totalExenta": gs(tot[0]), "totalIva5": gs(tot[5]), "totalIva10": gs(tot[10]),
+            "totalDescuento": gs(data.get("descuentoGlobal", 0)), "totalGeneral": gs(total_documento(data)),
+            "totalIva": gs(iva5 + iva10), "totalIvaLiquidado5": gs(iva5), "totalIvaLiquidado10": gs(iva10),
+            "qrUrl": f"https://ekuatia.set.gov.py/consultas-test/qr?nVersion=150&Id={cdc}",
+            "diseno": dict(self.kude),
+        }
 
     # ---- cuenta y configuración ----
     def _configurar(self, operacion: str):

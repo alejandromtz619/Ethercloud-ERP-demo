@@ -1,8 +1,8 @@
 # Facturación electrónica (SIFEN) — módulo `fe`
 
 El ERP emite facturas electrónicas a través de **SIFEN SIS** (Guaratec). El proveedor firma el XML
-con el certificado del cliente, calcula el CDC, lo envía a SIFEN y genera el KuDE. El ERP arma el
-documento desde la venta, lleva la numeración y guarda cada documento con su estado. El código está
+con el certificado del cliente, calcula el CDC y lo envía a SIFEN. El ERP arma el documento desde la
+venta, lleva la numeración, guarda cada documento con su estado e imprime el KuDE. El código está
 en `backend/fiscal/` y su diseño se explica en `backend/fiscal/__init__.py`.
 
 ## Activarlo en una instancia
@@ -24,7 +24,7 @@ Las variables de entorno `SIFENSIS_API_KEY`, `SIFEN_PUNTO`, `SIFEN_ESTABLECIMIEN
 
 **Cuenta de SIFEN SIS** (Configuración, con `sistema.integraciones`): estado de la cuenta (lista para
 emitir, avisos, vencimiento del certificado, documentos del período) con cualquier key; y, con una key
-**"Emisión + configuración"**, desde el ERP: diseño y logo del KuDE con vista previa (A4 y ticket),
+**"Emisión + configuración"**, desde el ERP: diseño y logo del KuDE con vista previa (A4),
 certificado digital (.p12 con su contraseña, que el ERP no guarda), envío del KuDE por correo (con correo de
 prueba) y timbrado por ambiente. Cada cambio queda en el historial de Configuración. Lo demás (CSC,
 establecimientos, actividades, SMTP propio, plantillas de correo) se carga en el portal de SIFEN SIS.
@@ -32,7 +32,15 @@ establecimientos, actividades, SMTP propio, plantillas de correo) se carga en el
 ## Cómo se emite
 
 **Desde las pantallas:** Historial de ventas › Imprimir › **Factura electrónica** (emitir, ver el estado,
-imprimir el KuDE en ticket de 80 mm o A4, reintentar). Facturas › Emitidas › **Electrónica** para una
+imprimir el KuDE en ticket de 80 mm o A4, reintentar).
+
+**KuDE (desde SIFEN SIS 1.9.0):** el proveedor ya no entrega el PDF; `GET /de/{cdc}/kude` devuelve los
+datos en JSON (emisor, receptor, ítems, totales formateados, `qrUrl` y el diseño de la empresa). El ERP arma
+el PDF en `fiscal/kude.py` (A4 con el formato de la DNIT, ticket de 80 o 58 mm, QR, CDC y leyendas) y lo
+sirve en `GET /api/fiscal/documentos/{id}/kude?formato=a4|ticket|ticket58`. El logo es el de SIFEN SIS
+(si la key tiene permiso de configuración) o, si no, el de la empresa en el ERP. Fuera de PRODUCCION
+(SANDBOX y HOMOLOGACION) sale con la marca "DOCUMENTO DE PRUEBA - SIN VALIDEZ FISCAL". Los montos de
+las entregas se mandan como número, como pide la 1.9.0. Facturas › Emitidas › **Electrónica** para una
 factura agrupada (una factura con varias boletas; "Pagos varios" si se pagaron de formas distintas). En
 el historial, cada venta facturada muestra su estado. Una venta incluida en una factura agrupada no se
 factura sola.

@@ -175,9 +175,6 @@ function Kude({ configuracion }) {
         <Button size="sm" variant="outline" onClick={() => verVista('a4')} disabled={!!trabajando} data-testid="kude-vista-a4">
           {trabajando === 'vista-a4' ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Eye className="h-4 w-4 mr-1" />}Vista previa A4
         </Button>
-        <Button size="sm" variant="outline" onClick={() => verVista('ticket')} disabled={!!trabajando}>
-          {trabajando === 'vista-ticket' ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Eye className="h-4 w-4 mr-1" />}Vista previa ticket
-        </Button>
         <Button size="sm" onClick={guardar} disabled={!!trabajando} data-testid="kude-guardar">
           {trabajando === 'guardar' ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Save className="h-4 w-4 mr-1" />}Guardar diseño
         </Button>
@@ -246,7 +243,7 @@ function Correo({ configuracion }) {
   const { api } = useApp();
   const c = configuracion.correo || {};
   const [datos, setDatos] = useState({ envioActivo: !!c.envioActivo, nombreRemitente: c.nombreRemitente || '',
-                                       responderA: c.responderA || '', adjuntarXml: !!c.adjuntarXml, enviarEnPruebas: !!c.enviarEnPruebas });
+                                       responderA: c.responderA || '', enviarEnPruebas: !!c.enviarEnPruebas });
   const [destino, setDestino] = useState('');
   const [trabajando, setTrabajando] = useState('');
 
@@ -273,8 +270,7 @@ function Correo({ configuracion }) {
 
   return (
     <div className="space-y-3">
-      {casilla('envioActivo', 'Enviar la factura al cliente por correo (al e-mail cargado en su ficha)')}
-      {casilla('adjuntarXml', 'Adjuntar también el XML')}
+      {casilla('envioActivo', 'Enviar la factura al cliente por correo (al e-mail cargado en su ficha), con el KuDE en PDF y el XML')}
       {casilla('enviarEnPruebas', 'Enviar también en pruebas (SANDBOX / HOMOLOGACION)')}
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1.5"><Label htmlFor="correo-nombre">Nombre del remitente</Label>

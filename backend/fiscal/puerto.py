@@ -85,7 +85,10 @@ class EmisorFiscal(Protocol):
                          motivo: str, metadata: dict) -> ResultadoEvento: ...
 
     async def descargar(self, cdc: str, formato: str) -> bytes:
-        """formato: a4 | ticket | ticket58 (KuDE en PDF) o xml."""
+        """formato: xml (el XML firmado)."""
+
+    async def datos_kude(self, cdc: str) -> dict:
+        """Datos para imprimir el KuDE (el PDF lo arma fiscal.kude): emisor, receptor, ítems, totales, qrUrl, diseño."""
 
 
 class CuentaDelProveedor(Protocol):

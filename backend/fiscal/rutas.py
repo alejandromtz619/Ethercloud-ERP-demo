@@ -4,6 +4,10 @@
 Permisos: emitir y ver documentos, los mismos que imprimir la factura de una venta (quien podía
 imprimir la factura en papel puede emitir la electrónica); configuración, sistema.configurar.
 """
+import asyncio
+import logging
+import time
+from pathlib import Path
 from typing import Callable, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
@@ -15,10 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import configuracion
 from database import get_db
 from fiscal import catalogos, constructor, numerador
+from fiscal import kude as kude_pdf
 from fiscal.puerto import ConflictoFiscal, DocumentoInvalido, DocumentoNoEncontrado, ErrorFiscal, SinPermisoConfiguracion
 from fiscal.servicio import EN_CAMINO, ServicioFiscal
 from models import (
-    CambioConfiguracion, Cliente, DocumentoFiscal, EventoFiscal, EstadoVenta, FacturaGrupal, MateriaLaboratorio, Producto, Usuario, Venta, VentaItem,
+    CambioConfiguracion, Cliente, DocumentoFiscal, Empresa, EventoFiscal, EstadoVenta, FacturaGrupal, MateriaLaboratorio, Producto, Usuario, Venta, VentaItem,
     factura_grupal_ventas,
 )
 
@@ -28,6 +33,10 @@ ANULAR = ("ventas.anular",)  # cancelar, inutilizar y notas de crédito: quien p
 TOPE_LOGO = 1_000_000          # bytes
 TOPE_CERTIFICADO = 200_000
 CONFIGURAR = ("sistema.configurar",)
+UPLOADS_RAIZ = Path(__file__).resolve().parent.parent / "uploads"
+SEGUNDOS_LOGO = 600
+_LOGOS: dict = {}  # empresa_id -> (emisor, vence, logo): el logo del KuDE, para no pedirlo en cada impresión
+logger = logging.getLogger(__name__)
 NOMBRES_TIPO = {1: "Factura electrónica", 5: "Nota de crédito electrónica", 6: "Nota de débito electrónica"}
 
 
@@ -58,7 +67,7 @@ class DisenoKude(BaseModel):
 
 
 class VistaPrevia(BaseModel):
-    formato: Literal["a4", "ticket", "ticket58"] = "a4"
+    formato: Literal["a4"] = "a4"  # desde la 1.9.0 SIFEN SIS sólo arma el A4; el ticket lo arma el ERP
     diseno: DisenoKude = DisenoKude()
 
 
@@ -66,7 +75,6 @@ class Correo(BaseModel):
     envioActivo: Optional[bool] = None
     nombreRemitente: Optional[str] = Field(None, max_length=100)
     responderA: Optional[str] = Field(None, max_length=255)
-    adjuntarXml: Optional[bool] = None
     enviarEnPruebas: Optional[bool] = None
 
 
@@ -406,18 +414,54 @@ def crear_router(usuario_desde_jwt: Callable, tiene_algun_permiso: Callable) -> 
             raise _error_http(e)
         return documento_dict(doc)
 
+    async def _logo_kude(request: Request, db: AsyncSession, empresa_id: int) -> Optional[bytes]:
+        """Logo del KuDE: el de SIFEN SIS (necesita una key con permiso de configuración) o, si no hay, el de la
+        empresa en el ERP (Sistema › Logo de la Empresa). Se guarda unos minutos: cada consulta al proveedor
+        cuenta para su límite de 60 por minuto."""
+        emisor = servicio(request).emisor
+        guardado = _LOGOS.get(empresa_id)
+        if guardado and guardado[0] is emisor and guardado[1] > time.monotonic():
+            return guardado[2]
+        logo = None
+        try:
+            encontrado = await emisor.ver_logo()
+            logo = encontrado[0] if encontrado else None
+        except Exception:  # key sólo de emisión, proveedor lento: el KuDE sale igual
+            logo = None
+        if not logo:
+            empresa = await db.get(Empresa, empresa_id)
+            url = (empresa.logo_url or "") if empresa else ""
+            if url.startswith("/uploads/") and ".." not in url:
+                ruta = UPLOADS_RAIZ / url[len("/uploads/"):]
+                try:
+                    logo = ruta.read_bytes() if ruta.is_file() else None
+                except OSError:
+                    logo = None
+        _LOGOS[empresa_id] = (emisor, time.monotonic() + SEGUNDOS_LOGO, logo)
+        return logo
+
     @router.get("/documentos/{documento_id}/kude")
     async def kude(documento_id: int, request: Request, formato: Literal["a4", "ticket", "ticket58"] = "a4",
                    usuario: Usuario = Depends(requiere(EMITIR)), db: AsyncSession = Depends(get_db)):
-        """KuDE en PDF (A4, ticket de 80 mm o de 58 mm) generado por el proveedor."""
+        """KuDE en PDF: A4 (formato de la DNIT), ticket de 80 mm o de 58 mm. Desde la 1.9.0, SIFEN SIS entrega
+        los datos del KuDE en JSON y el PDF lo arma el ERP (fiscal/kude.py). Fuera de producción sale con la
+        marca "documento de prueba - sin validez fiscal"."""
         doc = await _documento(db, documento_id, usuario)
         if not doc.cdc:
             raise HTTPException(status_code=409, detail="El documento todavía no tiene CDC (no se pudo enviar)")
         try:
-            pdf = await servicio(request).emisor.descargar(doc.cdc, formato)
+            datos = await servicio(request).emisor.datos_kude(doc.cdc)
         except ErrorFiscal as e:
             raise _error_http(e)
-        nombre = f"factura-{doc.establecimiento}-{doc.punto}-{doc.numero:07d}.pdf"
+        logo = await _logo_kude(request, db, usuario.empresa_id)
+        prueba = (doc.ambiente or "").upper() != "PRODUCCION"
+        try:
+            pdf = await asyncio.to_thread(kude_pdf.pdf, datos, formato, logo, prueba)
+        except Exception:
+            logger.exception("No se pudo armar el KuDE del documento %s", doc.id)
+            raise HTTPException(status_code=500, detail="No se pudo armar el PDF del KuDE con los datos de SIFEN SIS")
+        prefijo = {5: "nota-credito", 6: "nota-debito"}.get(doc.tipo_documento, "factura")
+        nombre = f"{prefijo}-{doc.establecimiento}-{doc.punto}-{doc.numero:07d}.pdf"
         return Response(pdf, media_type="application/pdf", headers={"Content-Disposition": f'inline; filename="{nombre}"'})
 
     @router.get("/documentos/{documento_id}/xml")
@@ -581,6 +625,7 @@ def crear_router(usuario_desde_jwt: Callable, tiene_algun_permiso: Callable) -> 
             await servicio(request).emisor.subir_logo(archivo.filename or "logo", contenido, archivo.content_type)
         except ErrorFiscal as e:
             raise _error_cuenta(e)
+        _LOGOS.pop(usuario.empresa_id, None)
         await _registrar(db, usuario, "sifensis.logo", f"subido ({archivo.filename}, {len(contenido)} bytes)")
         return {"ok": True}
 
@@ -590,6 +635,7 @@ def crear_router(usuario_desde_jwt: Callable, tiene_algun_permiso: Callable) -> 
             await servicio(request).emisor.borrar_logo()
         except ErrorFiscal as e:
             raise _error_cuenta(e)
+        _LOGOS.pop(usuario.empresa_id, None)
         await _registrar(db, usuario, "sifensis.logo", "quitado")
         return {"ok": True}
 

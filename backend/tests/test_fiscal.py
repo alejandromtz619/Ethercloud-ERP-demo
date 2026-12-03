@@ -122,7 +122,7 @@ def test_factura_de_venta_contado_con_iva_mixto_y_descuento(client, admin, falso
     data = falso.documentos[(1, "001", "001", antes + 1)]["data"]
     assert [(i["iva"], i["ivaTipo"], i["ivaBase"]) for i in data["items"]] == [(10, 1, 100), (5, 1, 100), (0, 3, 0)]
     # 2 x (11.000 + 10.500 + 5.000) = 53.000, menos 10 % del cliente = 47.700
-    assert data["descuentoGlobal"] == 5300 and data["condicion"]["entregas"][0]["monto"] == "47700"
+    assert data["descuentoGlobal"] == 5300 and data["condicion"]["entregas"][0]["monto"] == 47700  # número (SIFEN SIS 1.9)
     assert doc["total"] == 47700 == float(venta["total"])
     assert data["cliente"]["ruc"] == "80069563-1" and data["fecha"].startswith("20")
     # La venta queda facturada (no aparece para la factura agrupada) y no se factura dos veces
@@ -220,11 +220,35 @@ def test_rechazado_se_corrige_y_se_reemite_con_el_mismo_numero(client, admin, fa
     assert secuencia(client, admin) == siguiente  # no se usó otro número
 
 
+def texto_pdf(contenido: bytes) -> str:
+    """Texto de un PDF armado por reportlab: sus streams van en ASCII85 + Flate."""
+    import base64
+    import re
+    import zlib
+    partes = []
+    for bloque in re.findall(rb"stream\r?\n(.*?)endstream", contenido, re.S):
+        try:
+            bloque = zlib.decompress(base64.a85decode(bloque.strip().removesuffix(b"~>")))
+        except (ValueError, zlib.error):
+            try:
+                bloque = zlib.decompress(bloque)
+            except zlib.error:
+                pass
+        partes += [t.decode("latin-1") for t in re.findall(rb"\((.*?)(?<!\\)\)\s*Tj", bloque)]
+    return " ".join(partes)
+
+
 def test_kude_y_xml(client, admin, falso, escenario):
+    """SIFEN SIS 1.9 entrega los datos del KuDE en JSON: el ERP arma el PDF (A4 y tickets), con QR y CDC."""
     doc = facturar(client, admin, escenario["vender"]()["id"]).json()
     for formato in ("a4", "ticket", "ticket58"):
         r = client.get(f"/api/fiscal/documentos/{doc['id']}/kude", headers=admin, params={"formato": formato})
         assert r.status_code == 200 and r.headers["content-type"] == "application/pdf" and r.content.startswith(b"%PDF")
+        texto = texto_pdf(r.content)
+        assert doc["numero"] in texto and "FACTURA ELECTR" in texto and "SIN VALIDEZ FISCAL" in texto  # SANDBOX: de prueba
+        assert " ".join(doc["cdc"][i:i + 4] for i in range(0, 44, 4)) in texto
+    assert r.headers["content-disposition"].startswith('inline; filename="factura-001-001-')
+    assert client.get(f"/api/fiscal/documentos/{doc['id']}/kude", headers=admin, params={"formato": "carta"}).status_code == 422
     assert client.get(f"/api/fiscal/documentos/{doc['id']}/xml", headers=admin).content.startswith(b"<xml")
     documentos = client.get(f"/api/fiscal/ventas/{doc['venta_id']}/documentos", headers=admin).json()
     assert [d["id"] for d in documentos] == [doc["id"]]
@@ -405,7 +429,7 @@ def test_factura_agrupada_electronica(client, admin, falso, escenario):
     data = falso.documentos[(1, "001", "001", int(doc["numero"][-7:]))]["data"]
     assert [i["iva"] for i in data["items"]] == [10, 5]
     assert data["condicion"]["entregas"][0] == {"tipo": 99, "tipoDescripcion": "Pagos varios",
-                                               "monto": str(int(doc["total"])), "moneda": "PYG"}
+                                               "monto": int(doc["total"]), "moneda": "PYG"}
     assert doc["total"] == float(efectivo["total"]) + float(tarjeta["total"]) and doc["origen"] == "factura_grupal"
     assert grupal["numero"] in data["observacion"]
     assert client.post(f"/api/fiscal/facturas-grupales/{grupal['id']}/factura", headers=admin).status_code == 409
@@ -430,8 +454,10 @@ def test_cuenta_kude_logo_y_vista_previa(client, admin, falso):
     r = client.put("/api/fiscal/cuenta/kude", headers=admin, json={"colorPrimario": "#0044CC", "textoPie": "Gracias por su compra",
                                                                    "mostrarQr": True, "otraCosa": 1})
     assert r.status_code == 200 and falso.kude["colorPrimario"] == "#0044CC" and "otraCosa" not in falso.kude
-    r = client.post("/api/fiscal/cuenta/kude/vista-previa", headers=admin, json={"formato": "ticket", "diseno": {"colorPrimario": "#FF0000"}})
-    assert r.status_code == 200 and r.content.startswith(b"%PDF") and b"ticket" in r.content
+    # Desde SIFEN SIS 1.9 la vista previa es sólo A4 (el ticket responde 400 en el proveedor)
+    assert client.post("/api/fiscal/cuenta/kude/vista-previa", headers=admin, json={"formato": "ticket"}).status_code == 422
+    r = client.post("/api/fiscal/cuenta/kude/vista-previa", headers=admin, json={"formato": "a4", "diseno": {"colorPrimario": "#FF0000"}})
+    assert r.status_code == 200 and r.content.startswith(b"%PDF") and b"a4" in r.content
     assert r.headers["X-Datos-Ejemplo"] == "establecimiento" and falso.kude["colorPrimario"] == "#0044CC"  # no se guardó
     assert client.get("/api/fiscal/cuenta/kude/logo", headers=admin).status_code == 404
     r = client.post("/api/fiscal/cuenta/kude/logo", headers=admin, files={"archivo": ("logo.gif", b"GIF89a", "image/gif")})
