@@ -710,8 +710,28 @@ def es_instancia_demo(cors_origins: str) -> bool:
     return hosts == {HOST_DEMO}
 
 
+ESTADO = "demo.poblado_estado"  # en ajustes_sistema: lo lee GET /api/admin/demo-poblado (sin terminal en Coolify)
+
+
+async def anotar_estado(s, sesion, **valor):
+    """Guarda en qué anda el poblado (lo ven todos los procesos de la API). Nunca hace fallar al poblado."""
+    try:
+        valor["actualizado"] = datetime.now(PY).isoformat(timespec="seconds")
+        async with sesion() as db:
+            fila = await db.get(s.AjusteSistema, ESTADO)
+            if fila is None:
+                db.add(s.AjusteSistema(clave=ESTADO, valor=valor))
+            else:
+                fila.valor = valor
+            await db.commit()
+    except Exception:
+        pass
+
+
 async def poblar_al_arrancar(s, logger):
-    """Corre en segundo plano al iniciar la API de la demo. Con varios procesos, lo hace uno solo."""
+    """Corre en segundo plano al iniciar la API de la demo (o desde POST /api/admin/demo-poblado).
+    Con varios procesos, lo hace uno solo."""
+    import traceback
     from sqlalchemy import text
     from database import async_session_maker
     try:
@@ -723,15 +743,23 @@ async def poblar_al_arrancar(s, logger):
                 async with async_session_maker() as db:
                     if await db.get(s.AjusteSistema, MARCA):
                         return
+                inicio = datetime.now(PY).isoformat(timespec="seconds")
+                await anotar_estado(s, async_session_maker, estado="en curso", inicio=inicio)
+
                 poblador = await poblar(s, async_session_maker, aviso=lambda t: logger.info("Demo: %s", t.strip()))
+                await anotar_estado(s, async_session_maker, estado="listo", inicio=inicio, resumen=poblador.resumen,
+                                    usuarios_nuevos=list(poblador.claves))
                 logger.info("Demo poblada: %s. Usuarios nuevos (contraseña: cambiarla en Usuarios): %s",
                             ", ".join(f"{k} {n}" for k, n in poblador.resumen.items()), ", ".join(poblador.claves) or "ninguno")
             finally:
                 await candado.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": CANDADO_POBLAR})
     except NoSePuede as e:
         logger.warning("Demo sin poblar: %s", e)
-    except Exception:
+        await anotar_estado(s, async_session_maker, estado="sin poblar", motivo=str(e))
+    except Exception as e:
         logger.exception("Falló el poblado automático de la demo")
+        await anotar_estado(s, async_session_maker, estado="error", error=f"{type(e).__name__}: {e}"[:2000],
+                            traceback=traceback.format_exc()[-6000:])
 
 
 async def main():

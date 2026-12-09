@@ -14,6 +14,8 @@ agregarla con los permisos de las pantallas que la llamen.
 """
 
 PERMISOS_POR_RUTA = {
+    ('GET', '/admin/demo-poblado'): ('sistema.configurar',),
+    ('POST', '/admin/demo-poblado'): ('sistema.configurar',),
     ('POST', '/admin/localizar-imagenes-productos'): ('sistema.configurar',),
     ('GET', '/alertas'): ('dashboard.ver',),
     ('GET', '/almacenes'): ('productos.ver', 'stock.ver'),

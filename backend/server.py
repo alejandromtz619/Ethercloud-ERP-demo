@@ -8370,6 +8370,30 @@ async def reset_database(db: AsyncSession = Depends(get_db)):
         logger.error(f"Error al resetear base de datos: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error al resetear base de datos: {str(e)}")
 
+# ==================== DEMO: poblado con datos inventados (poblar_demo.py) ====================
+def _es_demo_postgres() -> bool:
+    import poblar_demo
+    return 'postgresql' in str(engine.url) and poblar_demo.es_instancia_demo(cors_origins)
+
+@api_router.get("/admin/demo-poblado", dependencies=[Depends(verificar_es_admin)])
+async def estado_poblado_demo(db: AsyncSession = Depends(get_db)):
+    """Sólo en la instancia de demo: si ya se pobló y cómo terminó el último intento (error incluido)."""
+    import poblar_demo
+    if not _es_demo_postgres():
+        raise HTTPException(status_code=404, detail="Not Found")
+    marca = await db.get(AjusteSistema, poblar_demo.MARCA)
+    estado = await db.get(AjusteSistema, poblar_demo.ESTADO)
+    return {"poblada": marca.valor if marca else None, "ultimo_intento": estado.valor if estado else None}
+
+@api_router.post("/admin/demo-poblado", dependencies=[Depends(verificar_es_admin)])
+async def reintentar_poblado_demo():
+    """Sólo en la instancia de demo: vuelve a intentar el poblado (en segundo plano, si no está hecho)."""
+    import poblar_demo
+    if not _es_demo_postgres():
+        raise HTTPException(status_code=404, detail="Not Found")
+    app.state.tarea_poblar = asyncio.create_task(poblar_demo.poblar_al_arrancar(sys.modules[__name__], logger))
+    return {"ok": True, "detalle": "Poblado iniciado en segundo plano: consultar GET /api/admin/demo-poblado"}
+
 # Include routers
 app.include_router(public_router)
 app.include_router(api_router)
